@@ -64,6 +64,23 @@ class SharedCatalogTest {
         assertTrue(mobile.indexOf("  - RULE-SET,telegram-адреса,WARP,no-resolve") in
             0 until mobile.indexOf("  - RULE-SET,quic,REJECT"))
         assertEquals("  - MATCH,DIRECT", mobile.last())
+        for (text in listOf(File(assets, "config.yaml").readText(), shared("config.yaml"))) {
+            assertTrue(text.contains("/itdoginfo/allow-domains/releases/latest/download/geoblock_domain.mrs"))
+            val filter = text.substringAfter("  fake-ip-filter:").substringBefore("  default-nameserver:")
+            assertTrue(text.contains("  enhanced-mode: fake-ip"))
+            assertTrue(text.contains("  fake-ip-filter-mode: rule"))
+            val direct = filter.indexOf("RULE-SET,локальные-напрямую,real-ip")
+            val fallback = filter.indexOf("MATCH,real-ip")
+            assertTrue(direct >= 0 && fallback > direct)
+            for (provider in listOf("региональные-домены", "региональные-itdog", "заблокированные-itdog",
+                "заблокированные-refilter", "локальные-нейросети", "локальные-в-обход")) {
+                assertTrue(provider, filter.indexOf("RULE-SET,$provider,fake-ip") in (direct + 1) until fallback)
+            }
+            val regionalRules = text.substringAfter("\n  региональные-домены:").substringBefore("\n\n")
+            for (host in listOf("supercell.com", "supercellid.com", "brawlstarsgame.com", "clashroyaleapp.com")) {
+                assertTrue(host, regionalRules.lines().any { it.trim() == "- +.$host" })
+            }
+        }
         fun domains(file: String): Set<String> {
             val path = "lists/$file-domains.txt"
             val app = DomainLists.normalize(File(assets, path).readText())

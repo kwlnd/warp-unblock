@@ -31,6 +31,19 @@ data class Catalog(val endpoints: List<String>, val profiles: List<Profile>) {
     /** Номер адреса в пуле; неизвестный или пустой — первый. */
     fun endpointIndex(endpoint: String): Int = endpoints.indexOf(endpoint).coerceAtLeast(0)
 
+    /** Keep the selected endpoint first, then sample distinct UDP ports before repeats. */
+    internal fun endpointSpread(offset: Int): List<Int> {
+        val ordered = endpoints.indices.map { (offset + it) % endpoints.size }
+        val ports = mutableSetOf<String>()
+        val (distinct, repeats) = ordered.partition { ports.add(endpoints[it].substringAfterLast(':')) }
+        if (distinct.size == 1) {
+            val rounds = endpoints.size.coerceAtMost(3)
+            val samples = List(rounds) { ordered[it * endpoints.size / rounds] }
+            return samples + ordered.filterNot { it in samples }
+        }
+        return distinct + repeats
+    }
+
     fun resolve(profile: Int, endpoint: Int): Strategy {
         val p = profiles[profile.coerceIn(profiles.indices)]
         val (ip, port) = endpoints[Math.floorMod(endpoint, endpoints.size)].split(':')

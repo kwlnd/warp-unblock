@@ -67,7 +67,7 @@
 | Трафик | Куда |
 | --- | --- |
 | YouTube, Instagram, Discord, Telegram и список «Блокировки» | → WARP |
-| DeepL, ChatGPT, Gemini и другие сервисы из списка «Регион» | → VLESS из настроек, если задан · иначе WARP |
+| DeepL, ChatGPT, Gemini, игры Supercell, ITDog GeoBlock и список «Регион» | → VLESS из настроек, если задан · иначе WARP |
 | Всё остальное и ваш список «Напрямую» | → напрямую |
 | Реклама | ✕ блокируется |
 

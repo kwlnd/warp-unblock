@@ -408,7 +408,8 @@ impl Main {
                     if !apply {
                         return;
                     }
-                    let next = this.draft_settings(cx);
+                    let mut next = this.draft_settings(cx);
+                    next.first_pick_offset = None;
                     match next.save(&this.root) {
                         Ok(()) => {
                             this.settings = next;

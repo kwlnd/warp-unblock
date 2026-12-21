@@ -58,8 +58,11 @@ class RegionalTest {
         val routes = Regional.resolve(listOf(RegionalSource("Первый", key), RegionalSource("Второй", key)))
         val yaml = routes.config(template)
         assertTrue(yaml.contains("      - AI-VLESS-1\n      - AI-VLESS-2\n"))
-        assertEquals(3, yaml.lines().count { it.endsWith(",AI-VLESS") })
-        for (rule in listOf("региональные-домены", "локальные-нейросети", "нейросети")) {
+        assertEquals(4, yaml.lines().count { it.endsWith(",AI-VLESS") })
+        assertTrue(yaml.contains("RULE-SET,заблокированные-itdog,WARP"))
+        assertTrue(yaml.contains("региональные-домены,региональные-itdog:"))
+        assertTrue(yaml.indexOf("RULE-SET,региональные-itdog,AI-VLESS") < yaml.indexOf("RULE-SET,заблокированные-itdog,WARP"))
+        for (rule in listOf("региональные-домены", "локальные-нейросети", "нейросети", "региональные-itdog")) {
             val position = yaml.indexOf("RULE-SET,$rule,AI-VLESS")
             assertTrue(position > yaml.indexOf("RULE-SET,локальные-напрямую,DIRECT"))
             assertTrue(position < yaml.indexOf("RULE-SET,локальные-в-обход,WARP"))

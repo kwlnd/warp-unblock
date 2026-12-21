@@ -740,8 +740,8 @@ impl Main {
                     self.chooser.test_result = Some((index, delay));
                 }
                 Event::FirstPickOffset(offset) => {
+                    // The worker has already persisted the offset before starting its sweep.
                     self.settings.first_pick_offset = Some(offset);
-                    let _ = self.settings.save(&self.root);
                 }
                 Event::Selected(index, endpoint) => {
                     self.chooser.test_result = None;
@@ -750,6 +750,7 @@ impl Main {
                     self.chooser.custom = false;
                     self.settings.strategy = index;
                     self.settings.endpoint = endpoint;
+                    self.settings.first_pick_offset = None;
                     self.settings.custom = false;
                 }
             }

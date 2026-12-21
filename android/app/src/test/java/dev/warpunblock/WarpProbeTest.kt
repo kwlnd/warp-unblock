@@ -60,6 +60,44 @@ class WarpProbeTest {
         assertTrue(requests.all { it.startsWith("GET /proxies/WARP/delay?") })
     }
 
+    @Test fun coldScanStartsWithoutDnsAndCanRecoverOnSecondTarget() {
+        val requests = serve(listOf("""{"delay":0}""", """{"delay":38}""")) {
+            assertEquals(38, WarpProbe.testDelay(it, WarpProbe.CONNECT_BUDGET_MS) { true })
+        }
+        assertTrue(requests.first().contains("1.1.1.1"))
+        assertTrue(requests.first().contains("expected=200"))
+        assertTrue(requests.last().contains("www.gstatic.com"))
+        assertTrue(requests.last().contains("expected=204"))
+        val timeout = requests.first().substringAfter("timeout=").substringBefore('&').toInt()
+        assertTrue("Cold handshake timeout was $timeout", timeout > 3000)
+    }
+
+    @Test fun controllerErrorsAreNotProfileTimeouts() {
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
+            val worker = thread(isDaemon = true) {
+                server.accept().use { socket ->
+                    socket.getInputStream().read(ByteArray(2048))
+                    socket.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
+                }
+            }
+            val failure = assertThrows(IllegalStateException::class.java) {
+                WarpProbe.testDelay(server.localPort, 1500) { true }
+            }
+            assertTrue(failure.message.orEmpty().contains("404"))
+            worker.join(2000)
+        }
+    }
+
+    @Test fun disposableConfigDoesNotRequireMainPortsOrRoutingAssets() {
+        val config = warpTestConfig(45678)
+        assertTrue(config.contains("external-controller: 127.0.0.1:45678"))
+        assertTrue(config.contains("path: ./test-warp.yaml"))
+        assertTrue(config.contains("MATCH,WARP"))
+        assertFalse(config.contains("mixed-port:"))
+        assertFalse(config.contains("rule-providers:"))
+        assertFalse(config.contains("tun:"))
+    }
+
     @Test fun cancellationInterruptsWaitingForStalledLocalApi() {
         ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { server ->
             val alive = AtomicBoolean(true)

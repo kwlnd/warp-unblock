@@ -27,7 +27,7 @@ internal data class RegionalRoutes(val nodes: List<JSONObject>, val skipped: Int
         val group = "  - name: AI-VLESS\n    type: fallback\n    url: https://www.gstatic.com/generate_204\n" +
             "    interval: 60\n    proxies:\n$names"
         var config = template.replace("\r\n", "\n")
-        for (rule in listOf("региональные-домены", "локальные-нейросети", "нейросети")) {
+        for (rule in listOf("региональные-домены", "локальные-нейросети", "нейросети", "региональные-itdog")) {
             config = config.replace("  - RULE-SET,$rule,WARP\n", "  - RULE-SET,$rule,AI-VLESS\n")
         }
         config = config.replace("#WARP # regional", "#AI-VLESS # regional")

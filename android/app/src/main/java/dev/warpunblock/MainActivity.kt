@@ -100,7 +100,7 @@ class MainActivity : ComponentActivity() {
             WarpTheme {
                 Screen(
                     onToggle = ::toggle,
-                    onAuto = { Selector.start(this) },
+                    onPick = { mode, profile, endpoint -> Selector.start(this, mode, profile, endpoint) },
                 )
                 if (onboarding) FirstConnectionDialog(
                     onDismiss = { onboarding = false },
@@ -158,7 +158,7 @@ private val tabs = listOf(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun Screen(onToggle: () -> Unit, onAuto: () -> Unit, initialTab: Int = 0, initialSection: Int = 0) {
+internal fun Screen(onToggle: () -> Unit, onPick: (Selector.Mode, Int, Int) -> Unit, initialTab: Int = 0, initialSection: Int = 0) {
     val p = LocalPalette.current
     val ui by AppState.ui.collectAsState()
     var tab by rememberSaveable { mutableIntStateOf(initialTab) }
@@ -291,7 +291,7 @@ internal fun Screen(onToggle: () -> Unit, onAuto: () -> Unit, initialTab: Int = 
             ) {
                 when (page) {
                     0 -> Home(ui, onToggle) { tab = 1 }
-                    1 -> Profiles(ui, onAuto) { tab = 0 }
+                    1 -> Profiles(ui, onPick) { tab = 0 }
                     3 -> SettingsPage(active, section, { section = it }, { tab = 4 })
                 }
             }
@@ -334,11 +334,13 @@ private fun Home(ui: UiState, onToggle: () -> Unit, onProfiles: () -> Unit) {
                 if (batch != null) {
                     val (done, total, failed) = batch
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (!ui.selecting) {
-                            Text(ui.detail, fontSize = 12.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(ui.detail, fontSize = 12.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (done == 0) {
+                            LinearProgressIndicator(color = p.accent, modifier = Modifier.padding(vertical = 6.dp))
+                        } else {
+                            Text("Проверено $done из $total · без ответа $failed", fontSize = 13.sp, color = p.muted)
+                            LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) }, color = p.accent, drawStopIndicator = {})
                         }
-                        Text("Проверено $done из $total · без ответа $failed", fontSize = 13.sp, color = p.muted)
-                        LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) }, color = p.accent)
                     }
                 } else if (healthy && since != null) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -502,7 +504,7 @@ internal fun AccountCard(locked: Boolean) {
 }
 
 @Composable
-private fun Profiles(ui: UiState, onAuto: () -> Unit, close: () -> Unit) {
+private fun Profiles(ui: UiState, onPick: (Selector.Mode, Int, Int) -> Unit, close: () -> Unit) {
     val context = LocalContext.current
     val p = LocalPalette.current
     val catalog = remember { Strategies.load(context) }
@@ -529,8 +531,8 @@ private fun Profiles(ui: UiState, onAuto: () -> Unit, close: () -> Unit) {
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            FilledTonalButton(onClick = { onAuto(); close() }, enabled = !locked, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("Автоподбор") }
-            FilledTonalButton(onClick = { Selector.start(context, best = true); close() }, enabled = !locked, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("Найти лучший") }
+            FilledTonalButton(onClick = { onPick(Selector.Mode.FIRST, choice, catalog.endpointIndex(endpoint)); close() }, enabled = !locked, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("Автоподбор") }
+            FilledTonalButton(onClick = { onPick(Selector.Mode.BEST, choice, catalog.endpointIndex(endpoint)); close() }, enabled = !locked, modifier = Modifier.weight(1f), contentPadding = PaddingValues(8.dp)) { Text("Найти лучший") }
         }
         Text(if (locked) "Для изменения профиля отключите VPN." else "Автоподбор проверяет адреса без VPN и сразу сохраняет результат.", fontSize = 13.sp, color = p.muted)
         OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -559,7 +561,7 @@ private fun Profiles(ui: UiState, onAuto: () -> Unit, close: () -> Unit) {
                 TextButton(onClick = { Selector.cancel() }) { Text("Остановить") }
             } else {
                 TextButton(onClick = {
-                    Selector.start(context, testPair = choice to catalog.endpointIndex(endpoint))
+                    onPick(Selector.Mode.TEST, choice, catalog.endpointIndex(endpoint))
                 }, enabled = !locked) { Text("Тест профиля") }
             }
             androidx.compose.material3.Button(onClick = { AppState.selectPair(choice, endpoint); close() }, enabled = !locked) { Text("Применить") }

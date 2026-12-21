@@ -62,7 +62,26 @@ dns:
   use-hosts: true
   use-system-hosts: true
   ipv6: true
-  enhanced-mode: normal
+  # Игровой клиент после DNS подключается по IP, часто без TLS и SNI.
+  # Отдельный адрес сохраняет имя для правил даже на общих IP у разных сервисов.
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.19.0.1/16
+  fake-ip-range6: fdfe:dcba:9876:ffff::1/112
+  fake-ip-filter-mode: rule
+  fake-ip-filter:
+    - RULE-SET,локальные-домены,real-ip
+    - RULE-SET,реклама,real-ip
+    - RULE-SET,торрент-трекеры,real-ip
+    - RULE-SET,локальные-напрямую,real-ip
+    - RULE-SET,региональные-домены,fake-ip
+    - RULE-SET,локальные-нейросети,fake-ip
+    - RULE-SET,нейросети,fake-ip
+    - RULE-SET,региональные-itdog,fake-ip
+    - RULE-SET,локальные-в-обход,fake-ip
+    - RULE-SET,мои-в-обход,fake-ip
+    - RULE-SET,заблокированные-itdog,fake-ip
+    - RULE-SET,заблокированные-refilter,fake-ip
+    - MATCH,real-ip
   default-nameserver:
     - https://94.140.14.14/dns-query#DIRECT
     - https://8.8.8.8/dns-query#DIRECT
@@ -80,7 +99,7 @@ dns:
     rule-set:локальные-напрямую:
       - https://77.88.8.8/dns-query#DIRECT
       - https://8.8.8.8/dns-query#DIRECT
-    rule-set:локальные-нейросети,нейросети,региональные-домены:
+    rule-set:локальные-нейросети,нейросети,региональные-домены,региональные-itdog:
       - https://8.8.8.8/dns-query#WARP # regional
       - https://1.1.1.1/dns-query#WARP # regional
     # Приватные домены → системный DNS
@@ -321,6 +340,16 @@ rule-providers:
     url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/rules/ads.mrs
     path: ./rule-sets/oisd_big.mrs
 
+  # Сервисы, которые сами ограничивают доступ по стране. Общий список ITDog остаётся на WARP.
+  региональные-itdog:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: domain
+    format: mrs
+    url: https://github.com/itdoginfo/allow-domains/releases/latest/download/geoblock_domain.mrs
+    path: ./rule-sets/itdog-geoblock.mrs
+
   заблокированные-itdog:
     type: http
     proxy: WARP
@@ -428,6 +457,16 @@ rule-providers:
     type: inline
     behavior: domain
     payload:
+      # Вход, игровые серверы и ресурсы Supercell должны работать ещё до загрузки внешних правил.
+      - +.supercell.com
+      - +.supercell.net
+      - +.supercellid.com
+      - +.supercellgames.com
+      - +.brawlstars.com
+      - +.brawlstarsgame.com
+      - +.clashroyale.com
+      - +.clashroyaleapp.com
+      - +.clashofclans.com
       - +.deepl.com
       - +.deeplusercontent.com
       - +.daily-cloudcode-pa.googleapis.com
@@ -531,6 +570,7 @@ rules:
   - RULE-SET,региональные-домены,WARP
   - RULE-SET,локальные-нейросети,WARP
   - RULE-SET,нейросети,WARP
+  - RULE-SET,региональные-itdog,WARP
   - PROCESS-NAME,agy.exe,WARP
 
   # Сетевые блокировки

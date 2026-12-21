@@ -329,6 +329,37 @@ fn profile(root: &Path) -> Result<String> {
 
 pub const LIST_TITLES: [&str; 3] = ["Блокировки", "Напрямую", "Региональные ограничения"];
 
+/// Seed only an empty cache. Mark the bundled snapshot stale so mihomo still refreshes it.
+pub fn seed_rule_cache(root: &Path) -> Result<()> {
+    let dir = root.join("data/mihomo/rule-sets");
+    fs::create_dir_all(&dir)?;
+    for (name, data) in [
+        (
+            "ru-inside.mrs",
+            include_bytes!("../assets/rule-seeds/ru-inside.mrs").as_slice(),
+        ),
+        (
+            "itdog-geoblock.mrs",
+            include_bytes!("../assets/rule-seeds/itdog-geoblock.mrs").as_slice(),
+        ),
+    ] {
+        let path = dir.join(name);
+        if path.metadata().is_ok_and(|meta| meta.len() > 0) {
+            continue;
+        }
+        let tmp = path.with_extension("mrs.seed");
+        let mut file = fs::File::create_new(&tmp)?;
+        let result = std::io::Write::write_all(&mut file, data)
+            .and_then(|_| file.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1)));
+        drop(file);
+        if let Err(error) = result.and_then(|_| fs::rename(&tmp, &path)) {
+            let _ = fs::remove_file(tmp);
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
+
 // The updater keeps edited lists. Only refresh exact 0.1.0 defaults, including
 // their comments, so a saved or hand-edited list always wins.
 pub fn refresh_default_lists(root: &Path) -> Result<()> {
@@ -498,6 +529,27 @@ mod tests {
         assert!(profile_text(&text.replace(key, "bad")).is_err());
         assert!(profile_text(&text.replace(", 2606:4700:110::1/128", "")).is_err());
     }
+    #[test]
+    fn rule_cache_bootstraps_empty_files_and_preserves_updates() {
+        let root = std::env::temp_dir().join(format!("warp-rule-seeds-{}", std::process::id()));
+        let dir = root.join("data/mihomo/rule-sets");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("ru-inside.mrs"), []).unwrap();
+        seed_rule_cache(&root).unwrap();
+        for name in ["ru-inside.mrs", "itdog-geoblock.mrs"] {
+            let path = dir.join(name);
+            let meta = path.metadata().unwrap();
+            assert!(meta.len() > 1000);
+            assert!(meta.modified().unwrap().elapsed().unwrap() > Duration::from_secs(86400));
+            fs::write(path, b"downloaded").unwrap();
+        }
+        seed_rule_cache(&root).unwrap();
+        for name in ["ru-inside.mrs", "itdog-geoblock.mrs"] {
+            assert_eq!(fs::read(dir.join(name)).unwrap(), b"downloaded");
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn only_untouched_legacy_defaults_are_upgraded() {
         let root = std::env::temp_dir().join(format!("warp-lists-upgrade-{}", std::process::id()));

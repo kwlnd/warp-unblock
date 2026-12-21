@@ -44,44 +44,78 @@ internal fun readLogChunk(file: File, before: Long? = null, limit: Int = 200): L
     }
 }
 
+/** A disposable test only needs a loopback controller, never a proxy listener or routing assets. */
+internal fun warpTestConfig(port: Int) = """
+    external-controller: 127.0.0.1:$port
+    log-level: warning
+    ipv6: true
+    tcp-concurrent: true
+    mode: rule
+    dns:
+      enable: true
+      ipv6: true
+      nameserver:
+        - https://8.8.8.8/dns-query#DIRECT
+        - https://94.140.14.14/dns-query#DIRECT
+        - system
+    proxy-providers:
+      warp:
+        type: file
+        path: ./test-warp.yaml
+    proxy-groups:
+      - name: WARP
+        type: fallback
+        use:
+          - warp
+        url: https://1.1.1.1/cdn-cgi/trace
+        interval: 0
+    rules:
+      - MATCH,WARP
+""".trimIndent() + "\n"
+
 /** Ядро: рабочая папка mihomo, конфиги, запуск процесса и проверка WARP через API ядра. */
 class Core(private val context: Context) {
     val home = File(context.filesDir, "mihomo")
     private val binary = File(context.applicationInfo.nativeLibraryDir, "libmihomo.so")
+    private val testHome by lazy { File(context.cacheDir, "warp-probe-${java.util.UUID.randomUUID()}") }
+    internal var testApiPort = 0
+        private set
 
     fun prepare() {
         home.mkdirs()
         File(home, "lists").mkdirs()
         copyAsset("config.yaml", File(home, "config.yaml"))
+        // New installations can route traffic before the first successful provider download.
+        val rules = File(home, "rule-sets").apply { mkdirs() }
+        for (name in listOf("ru-inside.mrs", "itdog-geoblock.mrs")) {
+            val file = File(rules, name)
+            if (file.length() > 0) continue
+            try {
+                val temp = File.createTempFile("seed-", ".tmp", rules)
+                try {
+                    copyAsset("rule-seeds/$name", temp)
+                    // Keep the HTTP provider eligible for an immediate refresh.
+                    temp.setLastModified(1_000L)
+                    if (file.isFile && file.length() == 0L && !file.delete()) throw IOException("Empty cache file is locked")
+                    if (!file.exists() && !temp.renameTo(file)) throw IOException("Cannot install rule seed")
+                } finally {
+                    temp.delete()
+                }
+            } catch (_: IOException) {
+                AppState.log("rules", "Could not seed $name, using provider download")
+            }
+        }
         for (name in DomainLists.names) {
             val file = File(home, "lists/$name")
             if (!file.exists() || DomainLists.isLegacyDefault(name, file.readText())) {
                 copyAsset("lists/$name", file)
             }
         }
-        File(home, "test.yaml").writeText(
-            """
-            mixed-port: $TEST_PROXY_PORT
-            external-controller: 127.0.0.1:$TEST_API_PORT
-            log-level: warning
-            ipv6: true
-            mode: rule
-            proxy-providers:
-              warp:
-                type: file
-                path: ./test-warp.yaml
-            proxy-groups:
-              - name: WARP
-                type: fallback
-                use:
-                  - warp
-                url: https://www.gstatic.com/generate_204
-                interval: 300
-            rules:
-              - MATCH,WARP
-            """.trimIndent() + "\n",
-        )
     }
+
+    internal fun testLogTail() = readLogChunk(File(testHome, "mihomo-test.log"), limit = 3).lines.joinToString("\n")
+
+    internal fun clearTest() { testHome.deleteRecursively() }
 
     /** Провайдер с WireGuard-прокси WARP; формат тот же, что пишет warp.ps1 на Windows. */
     fun writeProfile(strategy: Strategy, account: WarpAccount, test: Boolean = false) {
@@ -90,7 +124,8 @@ class Core(private val context: Context) {
         } else {
             ""
         }
-        File(home, if (test) "test-warp.yaml" else "warp.yaml").writeText(
+        val target = if (test) File(testHome.apply { mkdirs() }, "test-warp.yaml") else File(home, "warp.yaml")
+        target.writeText(
             """
             proxies:
               - name: WARP-WG
@@ -163,15 +198,19 @@ class Core(private val context: Context) {
         check(binary.isFile) { "Нет ядра mihomo (${binary.name}) для этой архитектуры" }
         // Если порт держит другое приложение (FlClash и т.п.), mihomo пишет ошибку и работает
         // дальше: API отвечает, WARP проверяется, а трафик TUN уходит в чужой прокси.
-        for (port in if (test) listOf(TEST_PROXY_PORT, TEST_API_PORT) else listOf(PROXY_PORT, API_PORT, WARP_INPUT_PORT)) {
+        if (test) {
+            testApiPort = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            File(testHome, "test.yaml").writeText(warpTestConfig(testApiPort))
+        } else for (port in listOf(PROXY_PORT, API_PORT, WARP_INPUT_PORT)) {
             check(portFree(port)) { "Порт $port занят другим приложением. Закройте другой VPN или прокси (например, FlClash) и подключитесь снова." }
         }
-        val log = File(home, if (test) "mihomo-test.log" else "mihomo.log")
+        val directory = if (test) testHome else home
+        val log = File(directory, if (test) "mihomo-test.log" else "mihomo.log")
         return ProcessBuilder(
-            binary.absolutePath, "-d", home.absolutePath, "-f",
-            File(home, if (test) "test.yaml" else "config.yaml").absolutePath,
+            binary.absolutePath, "-d", directory.absolutePath, "-f",
+            File(directory, if (test) "test.yaml" else "config.yaml").absolutePath,
         )
-            .directory(home)
+            .directory(directory)
             .logged(log)
     }
 
@@ -200,8 +239,6 @@ class Core(private val context: Context) {
     companion object {
         const val PROXY_PORT = 5630
         const val API_PORT = 9090
-        const val TEST_PROXY_PORT = 5631
-        const val TEST_API_PORT = 9091
         /** Вход ядра, весь трафик которого идёт через WARP (`listeners` в config.yaml). */
         const val WARP_INPUT_PORT = 17892
     }

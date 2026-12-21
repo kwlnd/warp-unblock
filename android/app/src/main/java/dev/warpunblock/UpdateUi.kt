@@ -149,7 +149,7 @@ fun UpdateDialog() {
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(dialog.label)
-                    LinearProgressIndicator(progress = { dialog.fraction }, modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(progress = { dialog.fraction }, modifier = Modifier.fillMaxWidth(), drawStopIndicator = {})
                 }
             },
             confirmButton = {},

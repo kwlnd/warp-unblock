@@ -1,6 +1,5 @@
 # Проверка профиля WARP из приложения: без TUN и правил
-mixed-port: 5631
-external-controller: 127.0.0.1:9091
+# The launcher supplies a private loopback controller with -ext-ctl.
 log-level: warning
 ipv6: true
 mode: rule

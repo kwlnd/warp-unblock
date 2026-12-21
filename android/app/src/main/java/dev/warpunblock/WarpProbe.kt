@@ -4,6 +4,7 @@ import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
@@ -46,22 +47,35 @@ internal object WarpProbe {
     )
 
     fun waitDelay(apiPort: Int, timeoutMillis: Long, alive: () -> Boolean): Int? =
+        delay(apiPort, timeoutMillis, false, alive)
+
+    /** A cold test must be able to start WireGuard without resolving a hostname first. */
+    fun testDelay(apiPort: Int, timeoutMillis: Long, alive: () -> Boolean): Int? =
+        delay(apiPort, timeoutMillis, true, alive)
+
+    private fun delay(apiPort: Int, timeoutMillis: Long, test: Boolean, alive: () -> Boolean): Int? =
         poll(timeoutMillis, alive) { index, remaining ->
-            // Reserve a second target even in the short automatic search window.
-            val budget = (if (index == 0) remaining / 2 else remaining).coerceIn(1, 2000)
-            val path = "/proxies/WARP/delay?timeout=${(budget - 50).coerceAtLeast(1)}&url=${targets[index % targets.size]}"
-            get(apiPort, path, budget)?.optInt("delay")?.takeIf { it > 0 }
+            val cap = if (test && index == 0) 5000 else 2000
+            val budget = (if (index == 0) remaining / 2 else remaining).coerceIn(1, cap)
+            val target = targets[(index + if (test) 1 else 0) % targets.size]
+            val path = "/proxies/WARP/delay?timeout=${(budget - 50).coerceAtLeast(1)}&url=$target"
+            get(apiPort, path, budget, test)?.optInt("delay")?.takeIf { it > 0 }
         }
 
-    private fun get(port: Int, path: String, timeout: Int): JSONObject? {
+    private fun get(port: Int, path: String, timeout: Int, test: Boolean = false): JSONObject? {
         val connection = URL("http://127.0.0.1:$port$path").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         return try {
             connection.instanceFollowRedirects = false
             connection.connectTimeout = timeout.coerceAtMost(250)
             connection.readTimeout = timeout
-            if (connection.responseCode != 200) null
+            val status = connection.responseCode
+            check(!test || status !in 400..499 || status == 408) { "Ядро отклонило проверку WARP (HTTP $status)" }
+            if (status != 200) null
             else JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-        } catch (_: Exception) {
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: org.json.JSONException) {
+            check(!test) { "Некорректный ответ тестового ядра WARP" }
             null
         } finally {
             connection.disconnect()
@@ -92,6 +106,8 @@ internal object WarpProbe {
                     return value.takeIf { alive() && remaining() > 0 }
                 } catch (_: TimeoutException) {
                     // Recheck the process and cancellation flag before waiting again.
+                } catch (error: ExecutionException) {
+                    throw error.cause ?: error
                 }
             }
             return null

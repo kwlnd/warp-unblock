@@ -12,8 +12,8 @@ android {
         applicationId = "dev.warpunblock"
         minSdk = 24
         targetSdk = 34
-        versionCode = (System.getenv("VERSION_CODE") ?: "10102").toInt()
-        versionName = System.getenv("VERSION_NAME") ?: "0.1.2"
+        versionCode = (System.getenv("VERSION_CODE") ?: "10103").toInt()
+        versionName = System.getenv("VERSION_NAME") ?: "0.1.3"
     }
 
     val signingPath = System.getenv("ANDROID_KEYSTORE_PATH")
@@ -82,6 +82,10 @@ android {
 val sharedAssets = tasks.register<Copy>("sharedAssets") {
     from("../../windows/app/config") {
         include("strategies.json", "registration.json")
+    }
+    from("../../windows/source/assets/rule-seeds") {
+        include("*.mrs")
+        into("rule-seeds")
     }
     into(layout.buildDirectory.dir("generated/sharedAssets"))
 }

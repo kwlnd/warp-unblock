@@ -80,6 +80,16 @@ fn retryable_startup_error(error: &anyhow::Error) -> bool {
         || error.downcast_ref::<TunFailure>() == Some(&TunFailure::AddressInUse)
 }
 
+// Only a timed-out WARP request is evidence against a profile. A local
+// startup error or cancellation must leave its reliability history untouched.
+fn measured_delay(result: Result<u64>) -> Result<Option<u64>> {
+    match result {
+        Ok(ms) => Ok(Some(ms)),
+        Err(error) if error.is::<WarpTimeout>() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 fn error_reason(error: &anyhow::Error) -> String {
     if let Some(timeout) = error.downcast_ref::<WarpTimeout>() {
         format!("WARP timed out after {} s", timeout.0.as_secs_f32())
@@ -114,11 +124,11 @@ const PROBE_TARGETS: [&str; 2] = [
     // The second target works independently of the first host's DNS resolution.
     "https://1.1.1.1/cdn-cgi/trace",
 ];
-/// Ответ WARP при подборе: рабочий профиль отвечает за 0,2–0,9 с.
-const PICK_BUDGET_MIN: Duration = Duration::from_millis(1500);
+// This total is shared by two HTTPS targets. At 1.5 s the first cold
+// handshake had only 700 ms and the second one had even less.
+const PICK_BUDGET_MIN: Duration = Duration::from_secs(3);
 
-/// Бюджет на ответ WARP при подборе: 1,5 с, а на медленной сети — 2,5× от лучшей средней
-/// задержки из истории успешных проверок, но не больше полной попытки рукопожатия.
+/// Scale the probe window on slower networks using the best historical mean.
 pub fn pick_budget(root: &Path) -> Duration {
     let fastest = crate::features::stats(root)
         .values()
@@ -126,7 +136,9 @@ pub fn pick_budget(root: &Path) -> Duration {
         .map(|s| s.total_ms / s.successes)
         .min();
     match fastest {
-        Some(ms) => Duration::from_millis(ms * 5 / 2).clamp(PICK_BUDGET_MIN, CONNECT_BUDGET),
+        Some(ms) => {
+            Duration::from_millis(ms.saturating_mul(5) / 2).clamp(PICK_BUDGET_MIN, CONNECT_BUDGET)
+        }
         None => PICK_BUDGET_MIN,
     }
 }
@@ -494,6 +506,8 @@ impl Worker {
                     Ok(Command::Shutdown) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                     Ok(Command::Stop) => {
                         engine.stop();
+                        // A queued search must not clear a Stop sent just after it.
+                        engine.cancel.store(false, Ordering::Relaxed);
                         engine.state(false, "Отключено");
                     }
                     Ok(Command::Start(settings))
@@ -507,7 +521,9 @@ impl Worker {
                         engine.log("[engine] Busy. Stop the active connection first.");
                     }
                     Ok(command) => {
-                        engine.cancel.store(false, Ordering::Relaxed);
+                        if engine.cancelled().is_err() {
+                            continue;
+                        }
                         engine.profile_prepared = false;
                         engine.state(true, "Проверяю…");
                         let result = match command {
@@ -569,7 +585,6 @@ impl Worker {
                                 let settings = Settings::load(&engine.root);
                                 if failures >= 2 && settings.auto_switch && !settings.custom {
                                     failures = 0;
-                                    engine.cancel.store(false, Ordering::Relaxed);
                                     if let Err(error) = engine.switch_profile(settings) {
                                         engine.log(&format!(
                                             "[warp] Auto-switch failed: {}",
@@ -825,11 +840,6 @@ impl Engine {
         }
         let mut result = self.start_inner(&settings, test, STARTUP_BUDGET, true);
         if first && result.is_ok() {
-            if let Err(error) = settings.save(&self.root) {
-                self.log(&format!(
-                    "[warp] Could not persist first profile: {error:#}"
-                ));
-            }
             let _ = self.events.send(Event::Selected(
                 settings.strategy,
                 settings.endpoint.clone(),
@@ -860,7 +870,14 @@ impl Engine {
                 Ok(delay)
             });
         }
-        if test && !settings.custom && !self.cancel.load(Ordering::Relaxed) {
+        if test
+            && !settings.custom
+            && !self.cancel.load(Ordering::Relaxed)
+            && result
+                .as_ref()
+                .err()
+                .is_none_or(|error| error.is::<WarpTimeout>())
+        {
             let delay = result.as_ref().ok().copied();
             let _ = crate::features::record(&self.root, settings.strategy, delay);
             let _ = self
@@ -891,15 +908,11 @@ impl Engine {
         budget: Duration,
         validate: bool,
     ) -> Result<u64> {
-        let port = if test { 9091 } else { 9090 };
-        let ports = if test {
-            vec![port, 5631]
-        } else {
-            vec![port, 5630, 17892]
-        };
-        for port in ports {
-            let _probe = TcpListener::bind(("127.0.0.1", port))
-                .with_context(|| format!("Port {port} is in use"))?;
+        if !test {
+            for port in [9090, 5630, 17892] {
+                let _probe = TcpListener::bind(("127.0.0.1", port))
+                    .with_context(|| format!("Port {port} is in use"))?;
+            }
         }
         self.stage(0, "Подготовка компонентов");
         self.prepare()?;
@@ -907,17 +920,29 @@ impl Engine {
         if settings.strategy >= catalog.len() {
             bail!("Unknown WARP profile");
         }
-        let profile = &catalog.resolve(
+        let profile = catalog.resolve(
             settings.strategy,
             catalog.endpoint_index(&settings.endpoint),
         );
+        self.start_pair(settings, &profile, test, budget, validate)
+    }
+
+    fn start_pair(
+        &mut self,
+        settings: &Settings,
+        profile: &strategies::Strategy,
+        test: bool,
+        budget: Duration,
+        validate: bool,
+    ) -> Result<u64> {
+        self.cancelled()?;
         self.log(&format!(
             "[warp] Profile #{} at {}:{}",
             settings.strategy + 1,
             profile.endpoint,
             profile.port
         ));
-        let args = strategy_args(settings, &self.root)?;
+        let args = strategy_args(settings, profile, &self.root)?;
         self.stage(1, "Запуск zapret");
         if !args.is_empty() {
             self.log("[zapret] Starting");
@@ -933,7 +958,7 @@ impl Engine {
         self.stage(2, "Настройка профиля WARP");
         self.ensure_profile(profile)?;
         self.item(1, "Профиль WARP готов", true);
-        self.finish_start(test, port, budget, validate, settings)
+        self.finish_start(test, budget, validate, settings)
     }
 
     /// Нет аккаунта или профиля WireGuard — получаем их у API Cloudflare с теми же обходами DPI,
@@ -1071,7 +1096,6 @@ impl Engine {
     fn finish_start(
         &mut self,
         test: bool,
-        port: u16,
         budget: Duration,
         validate: bool,
         settings: &Settings,
@@ -1089,6 +1113,20 @@ impl Engine {
                 .display()
                 .to_string(),
         ];
+        // Each test uses only the REST controller. Reserve its ephemeral address
+        // through validation so a stale controller cannot answer for a new pair.
+        let controller = if test {
+            let socket = TcpListener::bind(("127.0.0.1", 0))?;
+            args.extend(["-ext-ctl".into(), socket.local_addr()?.to_string()]);
+            Some(socket)
+        } else {
+            None
+        };
+        if !test {
+            if let Err(error) = crate::features::seed_rule_cache(&self.root) {
+                self.log(&format!("[rules] Could not seed the rule cache: {error}"));
+            }
+        }
         self.stage(3, "Проверка конфигурации");
         if !test && !settings.ai_vless.trim().is_empty() {
             match self.prepare_vless(settings, &args) {
@@ -1120,6 +1158,10 @@ impl Engine {
             "[mihomo] Starting TUN"
         });
         self.stage(4, "Запуск mihomo");
+        let port = match controller {
+            Some(socket) => socket.local_addr()?.port(),
+            None => 9090,
+        };
         let log = self.root.join("data/logs/mihomo.log");
         let mut retry = false;
         let delay = loop {
@@ -1132,13 +1174,8 @@ impl Engine {
                 self.state(true, "Проверяю тоннель WARP…");
             }
             self.stage(4, "Проверка тоннеля WARP");
-            let ready = if test {
-                READY_TIMEOUT
-            } else {
-                STARTUP_READY_TIMEOUT
-            };
             let attempt = if retry { CONNECT_BUDGET } else { budget };
-            let mut result = self.delay(port, ready, attempt);
+            let mut result = self.delay(port, STARTUP_READY_TIMEOUT, attempt);
             self.cancelled()?;
             if !test {
                 if let Some(failure) = tun_failure_since(&log, offset) {
@@ -1293,7 +1330,7 @@ impl Engine {
             .filter(|pair| *pair != (settings.strategy, first_endpoint))
             .collect();
         let total = pairs.len();
-        let budget = PICK_BUDGET_MIN;
+        let budget = pick_budget(&self.root);
         self.log(&format!(
             "[warp] Quick recovery: {} profiles, {} endpoints, {:.1} s per attempt",
             profiles.len(),
@@ -1308,14 +1345,11 @@ impl Engine {
                 true,
                 &format!("Быстрый подбор WARP · {}/{}", attempt + 1, total),
             );
-            let result = self.start_inner(&settings, true, budget, attempt == 0);
+            let profile = catalog.resolve(index, endpoint);
+            let result = self.start_pair(&settings, &profile, true, budget, attempt == 0);
             self.stop();
             self.cancelled()?;
-            let delay = match result {
-                Ok(delay) => Some(delay),
-                Err(error) if error.is::<WarpTimeout>() => None,
-                Err(error) => return Err(error),
-            };
+            let delay = measured_delay(result)?;
             crate::features::record(&self.root, index, delay)?;
             if let Some(delay) = delay {
                 self.log(&format!(
@@ -1330,9 +1364,8 @@ impl Engine {
         bail!("Quick recovery failed. Run the full profile search.")
     }
 
-    /// Подбор: пары «профиль × адрес» в порядке [`strategies::search_order`] — сначала все адреса
-    /// текущего профиля, потом остальные профили. `best` — у каждого профиля найти первый рабочий
-    /// адрес и выбрать лучший по истории; иначе остановиться на первой рабочей паре.
+    /// Compare profiles in endpoint rounds for Best. FirstWorking keeps
+    /// the current profile while trying other endpoints first.
     fn auto_select(&mut self, mut settings: Settings, best: bool) -> Result<()> {
         self.search_profile(
             &mut settings,
@@ -1368,14 +1401,25 @@ impl Engine {
         let catalog = strategies::load(&self.root).context("Failed to load the WARP catalog")?;
         let first = mode == Search::FirstConnection;
         let best = mode != Search::FirstWorking;
-        let rounds = catalog.endpoints.len().min(3);
+        let rounds = if first {
+            catalog.endpoints.len().min(3)
+        } else {
+            catalog.endpoints.len()
+        };
         let order = if first {
             let offset = settings.first_pick_offset.unwrap_or(0) % catalog.endpoints.len();
             let next = (offset + 1) % catalog.endpoints.len();
             settings.first_pick_offset = Some(next);
             settings.save(&self.root)?;
             let _ = self.events.send(Event::FirstPickOffset(next));
-            strategies::first_connection_order(&catalog, offset)
+            strategies::comparison_order(&catalog, settings.strategy, offset, rounds)
+        } else if best {
+            strategies::comparison_order(
+                &catalog,
+                settings.strategy,
+                catalog.endpoint_index(&settings.endpoint),
+                rounds,
+            )
         } else {
             strategies::search_order(
                 &catalog,
@@ -1392,15 +1436,11 @@ impl Engine {
         let mut candidates = Vec::new();
         let mut found = std::collections::BTreeMap::new();
         settings.custom = false;
-        let budget = if first {
-            pick_budget(&self.root).min(Duration::from_secs(2))
-        } else {
-            pick_budget(&self.root)
-        };
+        let budget = pick_budget(&self.root);
         self.log(&format!(
             "[warp] Searching {} profiles, {} endpoints, {:.1} s per attempt",
             catalog.len(),
-            catalog.endpoints.len(),
+            rounds,
             budget.as_secs_f32()
         ));
         for (attempt, (index, endpoint)) in order.into_iter().enumerate() {
@@ -1424,21 +1464,13 @@ impl Engine {
                 format!("Подбор WARP · {}/{} · {name}", done + 1, total)
             };
             self.state(true, &title);
-            let result = self.start_inner(settings, true, budget, attempt == 0);
+            let profile = catalog.resolve(index, endpoint);
+            let result = self.start_pair(settings, &profile, true, budget, attempt == 0);
             // A fresh WireGuard instance for each trial avoids testing an old handshake.
             self.stop();
-            let (delay, error) = match &result {
-                Ok(delay) => (Some(*delay), None),
-                Err(error) => (None, Some(format!("{error:#}"))),
-            };
             self.cancelled()?;
-            if first {
-                if let Err(error) = &result {
-                    if !error.is::<WarpTimeout>() {
-                        return Err(result.unwrap_err());
-                    }
-                }
-            }
+            let error = result.as_ref().err().map(ToString::to_string);
+            let delay = measured_delay(result)?;
             crate::features::record(&self.root, index, delay)?;
             if let Some(ms) = delay {
                 candidates.push((index, ms));
@@ -1449,28 +1481,20 @@ impl Engine {
                 self.root.join("data/strategy-results.json"),
                 serde_json::to_vec_pretty(&results)?,
             )?;
-            let last_for_profile = if first {
-                round == rounds
-            } else {
-                (attempt + 1) % catalog.endpoints.len() == 0
-            };
-            if result.is_err() && (!best || last_for_profile) {
+            if delay.is_none() && (!best || round == rounds) {
                 failed += 1;
             }
             let _ = self
                 .events
                 .send(Event::Batch(Some((found.len() + failed, total, failed))));
-            if result.is_ok() && !best {
+            if delay.is_some() && !best {
                 return Ok(());
             }
             self.log(&format!(
                 "[warp] Profile #{} at {}: {}",
                 index + 1,
                 settings.endpoint,
-                match &result {
-                    Ok(_) => "passed".into(),
-                    Err(error) => error_reason(error),
-                }
+                error.as_deref().unwrap_or("passed")
             ));
             self.cancelled()?;
         }
@@ -1644,8 +1668,12 @@ fn vless_config(template: &str, nodes: &[Vless]) -> Result<String> {
     }
     config = config.replacen("\nproxies:\n", &format!("\nproxies:\n{entries}"), 1);
     config = config.replacen("\nproxy-groups:\n", &format!("\nproxy-groups:\n{group}"), 1);
-    for rule in ["региональные-домены", "локальные-нейросети", "нейросети"]
-    {
+    for rule in [
+        "региональные-домены",
+        "локальные-нейросети",
+        "нейросети",
+        "региональные-itdog",
+    ] {
         config = config.replace(
             &format!("RULE-SET,{rule},WARP"),
             &format!("RULE-SET,{rule},AI-VLESS"),
@@ -1793,19 +1821,15 @@ fn needs_root(relative: &str, args: &[String]) -> bool {
             && !args.iter().any(|arg| arg.ends_with("warp-test.yaml")))
 }
 
-fn strategy_args(settings: &Settings, root: &Path) -> Result<Vec<String>> {
+fn strategy_args(
+    settings: &Settings,
+    profile: &strategies::Strategy,
+    root: &Path,
+) -> Result<Vec<String>> {
     if settings.custom {
         return parse_args(&settings.custom_args);
     }
-    let catalog = strategies::load(root)?;
-    if settings.strategy >= catalog.len() {
-        bail!("Unknown WARP profile");
-    }
-    let profile = catalog.resolve(
-        settings.strategy,
-        catalog.endpoint_index(&settings.endpoint),
-    );
-    Ok(strategies::args(&profile, root))
+    Ok(strategies::args(profile, root))
 }
 // Only split arguments; never execute a shell or interpolate custom input.
 fn parse_args(input: &str) -> Result<Vec<String>> {
@@ -2045,7 +2069,9 @@ mod tests {
         ];
         let config = vless_config(&template, &nodes).unwrap();
         assert_eq!(config.matches("    type: vless\n").count(), 2);
-        assert_eq!(config.matches(",AI-VLESS\n").count(), 4);
+        assert_eq!(config.matches(",AI-VLESS\n").count(), 5);
+        assert!(config.contains("  - RULE-SET,региональные-itdog,AI-VLESS\n"));
+        assert!(config.contains("  - RULE-SET,заблокированные-itdog,WARP\n"));
         assert!(config.contains("  - PROCESS-NAME,agy.exe,AI-VLESS\n"));
         assert_eq!(config.matches("#AI-VLESS # regional").count(), 2);
         assert!(config.contains("  - RULE-SET,youtube,WARP\n"));
@@ -2053,9 +2079,14 @@ mod tests {
         assert!(config.contains("      - AI-VLESS-1\n      - AI-VLESS-2\n"));
         assert!(config.contains("  - MATCH,DIRECT\n"));
         for line in template.lines().filter(|line| line.ends_with(",WARP")) {
-            let regional = ["региональные-домены", "локальные-нейросети", "нейросети"]
-                .iter()
-                .any(|rule| line.contains(&format!("RULE-SET,{rule},")));
+            let regional = [
+                "региональные-домены",
+                "локальные-нейросети",
+                "нейросети",
+                "региональные-itdog",
+            ]
+            .iter()
+            .any(|rule| line.contains(&format!("RULE-SET,{rule},")));
             if !regional && !line.contains("PROCESS-NAME,agy.exe,") {
                 assert!(config.contains(line), "{line}");
             }
@@ -2103,6 +2134,19 @@ mod tests {
     }
 
     #[test]
+    fn only_a_warp_timeout_counts_as_an_unresponsive_profile() {
+        assert_eq!(measured_delay(Ok(123)).unwrap(), Some(123));
+        assert_eq!(
+            measured_delay(Err(WarpTimeout(PICK_BUDGET_MIN).into())).unwrap(),
+            None
+        );
+        for message in ["Port in use", "Component exited", "Cancelled"] {
+            let error = measured_delay(Err(anyhow::anyhow!("{message}"))).unwrap_err();
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
     fn stalled_probe_obeys_total_budget() {
         use std::io::Read;
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -2114,7 +2158,8 @@ mod tests {
         });
         let started = Instant::now();
         let budget = Duration::from_millis(250);
-        assert!(probe_delay(port, budget, budget, || Ok(())).is_err());
+        let error = probe_delay(port, budget, budget, || Ok(())).unwrap_err();
+        assert!(!error.is::<WarpTimeout>());
         assert!(started.elapsed() < Duration::from_millis(750));
         worker.join().unwrap();
     }
@@ -2240,10 +2285,10 @@ mod tests {
         );
         let slow = root.join("slow");
         fs::create_dir_all(&slow).unwrap();
-        crate::features::record(&slow, 0, Some(1000)).unwrap();
-        assert_eq!(pick_budget(&slow), Duration::from_millis(2500));
+        crate::features::record(&slow, 0, Some(1400)).unwrap();
+        assert_eq!(pick_budget(&slow), Duration::from_millis(3500));
         crate::features::record(&slow, 1, Some(9000)).unwrap();
-        assert_eq!(pick_budget(&slow), Duration::from_millis(2500));
+        assert_eq!(pick_budget(&slow), Duration::from_millis(3500));
         let very = root.join("very");
         fs::create_dir_all(&very).unwrap();
         crate::features::record(&very, 0, Some(4000)).unwrap();
@@ -2327,6 +2372,9 @@ mod tests {
                 strategy: 0,
                 ..Default::default()
             },
+            &strategies::load(Path::new("missing-root"))
+                .unwrap()
+                .resolve(0, 0),
             Path::new(".")
         )
         .unwrap()

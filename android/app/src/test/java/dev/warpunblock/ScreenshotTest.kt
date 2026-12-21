@@ -27,7 +27,7 @@ class ScreenshotTest {
     private fun shot(name: String, night: Boolean, tab: Int, section: Int = 0) {
         RuntimeEnvironment.setQualifiers(if (night) "+night" else "+notnight")
         captureRoboImage("build/screenshots/$name.png") {
-            WarpTheme { Screen(onToggle = {}, onAuto = {}, initialTab = tab, initialSection = section) }
+            WarpTheme { Screen(onToggle = {}, onPick = { _, _, _ -> }, initialTab = tab, initialSection = section) }
         }
     }
 
