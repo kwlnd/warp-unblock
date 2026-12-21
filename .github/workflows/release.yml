@@ -74,7 +74,7 @@ jobs:
         run: |
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist -p '*.zip' -p '*.tar.gz' -p '*.deb' -p '*.rpm' -p '*.apk'
           cd dist
-          test "$(find . -type f | wc -l)" = 9
+          test "$(find . -type f | wc -l)" = 12
           test -s "WarpUnblock-$TAG-win-x64.zip"
           for arch in x86_64 aarch64; do test -s "WarpUnblock-$TAG-linux-$arch.tar.gz"; done
           for abi in arm64-v8a universal; do test -s "WarpUnblock-android-$TAG-$abi.apk"; done
@@ -124,3 +124,4 @@ jobs:
           EOF
           gh release upload "$TAG" dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig --clobber -R "$GITHUB_REPOSITORY"
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file notes.md --draft=false --latest
+
