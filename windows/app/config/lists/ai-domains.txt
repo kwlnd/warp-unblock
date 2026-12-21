@@ -49,3 +49,18 @@
 +.cursor-marketplace.com
 +.cline.bot
 +.manus.im
+
+# Рабочие пространства, дизайн и проверка текста
++.notion.so
++.notion.site
++.notion.com
++.notionusercontent.com
++.grammarly.com
++.canva.com
++.figma.com
+
+# Инструменты разработчика
++.docker.com
++.docker.io
++.copilot.github.com
++.githubcopilot.com

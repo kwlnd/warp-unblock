@@ -63,13 +63,12 @@ internal fun LogPage() {
         } while (true)
     }
     var eventSnapshot by remember { mutableStateOf<List<String>?>(null) }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = 12.dp, vertical = 6.dp)) {
         val wide = maxWidth > 500.dp && maxHeight < 460.dp
         Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Журнал", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = palette.text)
-                    Text("Записи могут содержать домены и IP.", fontSize = 13.sp, color = palette.muted)
+                    Text("В журнале могут быть домены и IP.", fontSize = 13.sp, color = palette.muted)
                 }
                 IconButton(
                     modifier = Modifier.semantics { contentDescription = "Поделиться журналом" },
@@ -100,11 +99,11 @@ internal fun LogPage() {
                 )
             }
             if (wide) {
-                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     panels(Modifier.weight(1f).fillMaxHeight())
                 }
             } else {
-                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     panels(Modifier.weight(1f).fillMaxWidth())
                 }
             }
@@ -124,12 +123,12 @@ private fun LogPanel(
     val content = remember(lines, expanded) { logView(lines, expanded) }
     val scroll = rememberScrollState()
     LaunchedEffect(page, expanded) { scroll.scrollTo(0) }
-    WarpCard(modifier, padding = 12.dp) {
+    WarpCard(modifier, padding = 8.dp) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val compact = maxWidth < 300.dp * LocalDensity.current.fontScale
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text(title, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                    Text(title, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
                         color = palette.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (expanded && lines.size == limit) {
                         Text("Последние $limit", fontSize = 12.sp, color = palette.muted)
@@ -166,7 +165,7 @@ private fun LogPanel(
                     SelectionContainer {
                         // Technical output must stay verbatim, including in Renat mode.
                         androidx.compose.material3.Text(
-                            content, fontSize = 13.sp, lineHeight = 20.sp,
+                            content, fontSize = 12.sp, lineHeight = 17.sp,
                             fontFamily = FontFamily.Monospace, color = palette.text,
                         )
                     }

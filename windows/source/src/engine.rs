@@ -31,6 +31,55 @@ impl std::fmt::Display for WarpTimeout {
 }
 impl std::error::Error for WarpTimeout {}
 
+#[derive(Debug, PartialEq)]
+enum TunFailure {
+    AddressInUse,
+    Other,
+}
+
+impl std::fmt::Display for TunFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::AddressInUse => {
+                "TUN address already in use. Check other VPN clients and mihomo.log."
+            }
+            Self::Other => "Failed to start the TUN interface. See mihomo.log.",
+        })
+    }
+}
+impl std::error::Error for TunFailure {}
+
+// A successful proxy delay does not prove that the local TUN listener started.
+// Both launchers append to the log. Never attribute a previous process's error
+// to this attempt or require a particular success message or logging level.
+fn tun_failure_since(path: &Path, offset: u64) -> Option<TunFailure> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = fs::File::open(path).ok()?;
+    file.seek(SeekFrom::Start(offset)).ok()?;
+    let mut bytes = Vec::new();
+    file.take(1024 * 1024).read_to_end(&mut bytes).ok()?;
+    let mut conflict = None;
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        if line.contains("Start TUN listening error") {
+            let lower = line.to_ascii_lowercase();
+            if lower.contains("already exists")
+                || lower.contains("file exists")
+                || lower.contains("address already in use")
+            {
+                conflict = Some(TunFailure::AddressInUse);
+            } else {
+                return Some(TunFailure::Other);
+            }
+        }
+    }
+    conflict
+}
+
+fn retryable_startup_error(error: &anyhow::Error) -> bool {
+    error.is::<WarpTimeout>()
+        || error.downcast_ref::<TunFailure>() == Some(&TunFailure::AddressInUse)
+}
+
 fn error_reason(error: &anyhow::Error) -> String {
     if let Some(timeout) = error.downcast_ref::<WarpTimeout>() {
         format!("WARP timed out after {} s", timeout.0.as_secs_f32())
@@ -55,10 +104,16 @@ fn error_reason(error: &anyhow::Error) -> String {
     }
 }
 
-/// Сколько ждать, пока mihomo поднимет API: это запуск программы, а не ответ WARP.
 const READY_TIMEOUT: Duration = Duration::from_secs(3);
-/// Ответ WARP при подключении и «Тесте профиля»: одна полная попытка рукопожатия WireGuard.
-pub const CONNECT_BUDGET: Duration = Duration::from_secs(5);
+const STARTUP_READY_TIMEOUT: Duration = Duration::from_secs(8);
+// Keep the first core alive long enough for WireGuard's own handshake retry.
+const STARTUP_BUDGET: Duration = Duration::from_secs(10);
+const CONNECT_BUDGET: Duration = Duration::from_secs(5);
+const PROBE_TARGETS: [&str; 2] = [
+    "https://www.gstatic.com/generate_204",
+    // The second target works independently of the first host's DNS resolution.
+    "https://1.1.1.1/cdn-cgi/trace",
+];
 /// Ответ WARP при подборе: рабочий профиль отвечает за 0,2–0,9 с.
 const PICK_BUDGET_MIN: Duration = Duration::from_millis(1500);
 
@@ -76,8 +131,8 @@ pub fn pick_budget(root: &Path) -> Duration {
     }
 }
 
-/// Сначала ждёт API mihomo (до [`READY_TIMEOUT`]), затем отдельно отмеряет `budget` на
-/// ответ WARP через delay-тест ядра.
+// The controller can answer /version before the file-backed WARP group is populated.
+// Keep startup time separate from the time allowed for traffic through WireGuard.
 fn probe_delay(
     port: u16,
     ready: Duration,
@@ -85,58 +140,86 @@ fn probe_delay(
     check: impl Fn() -> Result<()>,
 ) -> Result<u64> {
     let client = reqwest::blocking::Client::builder().no_proxy().build()?;
+    let group = format!("http://127.0.0.1:{port}/proxies/WARP");
     let ready_deadline = Instant::now() + ready;
     loop {
         check()?;
         let remaining = ready_deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             bail!(
-                "mihomo API unavailable after {} s. See mihomo.log",
+                "mihomo WARP group unavailable after {} s. See mihomo.log",
                 ready.as_secs_f32()
             );
         }
         let up = client
-            .get(format!("http://127.0.0.1:{port}/version"))
+            .get(&group)
             .timeout(remaining.min(Duration::from_millis(300)))
             .send()
-            .is_ok_and(|r| r.status().is_success());
+            .and_then(|r| r.error_for_status()?.json::<serde_json::Value>())
+            .is_ok_and(|v| {
+                v["all"]
+                    .as_array()
+                    .is_some_and(|members| members.iter().any(|name| name == "WARP-WG"))
+            });
         if up {
             break;
         }
-        thread::sleep(Duration::from_millis(50).min(remaining));
+        thread::sleep(
+            Duration::from_millis(50).min(ready_deadline.saturating_duration_since(Instant::now())),
+        );
     }
     let deadline = Instant::now() + budget;
-    loop {
+    // Leave room for another target even in the short automatic search window.
+    let per_request = (budget / 2).min(Duration::from_secs(2));
+    for url in PROBE_TARGETS.into_iter().cycle() {
         check()?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             break;
         }
-        let kernel_ms = remaining.as_millis().saturating_sub(50).max(1).to_string();
+        let request_budget = per_request.min(remaining);
+        let kernel_ms = request_budget
+            .as_millis()
+            .saturating_sub(50)
+            .max(1)
+            .to_string();
         let response = client
-            .get(format!("http://127.0.0.1:{port}/proxies/WARP/delay"))
-            .timeout(remaining)
+            .get(format!("{group}/delay"))
+            .timeout(request_budget)
             .query(&[
                 ("timeout", kernel_ms.as_str()),
-                ("url", "https://www.gstatic.com/generate_204"),
+                ("url", url),
+                (
+                    "expected",
+                    if url == PROBE_TARGETS[0] {
+                        "204"
+                    } else {
+                        "200"
+                    },
+                ),
             ])
             .send();
+        check()?;
         if let Ok(response) = response {
+            if response.status().is_client_error()
+                && response.status() != reqwest::StatusCode::REQUEST_TIMEOUT
+            {
+                response.error_for_status_ref()?;
+            }
             if response.status().is_success() {
                 if let Ok(value) = response.json::<serde_json::Value>() {
                     if Instant::now() < deadline {
                         if let Some(delay) = value["delay"].as_u64().filter(|d| *d > 0) {
+                            check()?;
                             return Ok(delay);
                         }
                     }
                 }
             }
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        thread::sleep(Duration::from_millis(50).min(remaining));
+        thread::sleep(
+            Duration::from_millis(100).min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
     Err(WarpTimeout(budget).into())
 }
@@ -432,6 +515,17 @@ impl Worker {
                                 false,
                                 if engine.running {
                                     "Требуется внимание"
+                                } else if let Some(failure) = error.downcast_ref::<TunFailure>() {
+                                    match failure {
+                                        TunFailure::AddressInUse => {
+                                            "Адрес TUN занят. Проверьте другие VPN"
+                                        }
+                                        TunFailure::Other => {
+                                            "Не удалось запустить TUN · см. журнал"
+                                        }
+                                    }
+                                } else if error.is::<WarpTimeout>() {
+                                    "Не удалось подтвердить связь с WARP"
                                 } else {
                                     "Отключено · см. журнал"
                                 },
@@ -696,13 +790,14 @@ impl Engine {
         if !platform::is_admin() {
             bail!("Administrator access required");
         }
-        let mut result = self.start_inner(&settings, test, CONNECT_BUDGET, true);
+        let mut result = self.start_inner(&settings, test, STARTUP_BUDGET, true);
         // A stale or provider-blocked anycast endpoint should not make the first
         // connection fail when automatic switching is enabled. Reuse the same
         // bounded catalog search as the explicit auto-select action, then retry
         // once with the selected pair. Configuration and permission errors are
         // returned immediately and are not hidden behind a long search.
         if !test
+            && !self.cancel.load(Ordering::Relaxed)
             && settings.auto_switch
             && !settings.custom
             && result
@@ -712,9 +807,13 @@ impl Engine {
         {
             self.stop();
             self.log("[warp] Endpoint timed out. Starting quick recovery.");
-            result = self.quick_recovery(settings.clone()).and_then(|_| {
-                let selected = Settings::load(&self.root);
-                self.start_inner(&selected, false, CONNECT_BUDGET, true)
+            result = self.quick_recovery(settings.clone()).and_then(|selected| {
+                self.cancelled()?;
+                let delay = self.start_inner(&selected, false, STARTUP_BUDGET, true)?;
+                let _ = self
+                    .events
+                    .send(Event::Selected(selected.strategy, selected.endpoint));
+                Ok(delay)
             });
         }
         if test && !settings.custom && !self.cancel.load(Ordering::Relaxed) {
@@ -966,12 +1065,47 @@ impl Engine {
             "[mihomo] Starting TUN"
         });
         self.stage(4, "Запуск mihomo");
-        let process = self.launch(platform::MIHOMO, &args, "mihomo.log")?;
-        self.children.push(process);
-        self.running = !test;
-        self.state(true, "Проверяю тоннель WARP…");
-        self.stage(4, "Проверка тоннеля WARP");
-        let delay = self.delay(port, budget)?;
+        let log = self.root.join("data/logs/mihomo.log");
+        let mut retry = false;
+        let delay = loop {
+            self.cancelled()?;
+            let offset = fs::metadata(&log).map_or(0, |m| m.len());
+            let process = self.launch(platform::MIHOMO, &args, "mihomo.log")?;
+            self.children.push(process);
+            self.running = !test;
+            self.state(true, "Проверяю тоннель WARP…");
+            self.stage(4, "Проверка тоннеля WARP");
+            let ready = if test {
+                READY_TIMEOUT
+            } else {
+                STARTUP_READY_TIMEOUT
+            };
+            let attempt = if retry { CONNECT_BUDGET } else { budget };
+            let mut result = self.delay(port, ready, attempt);
+            self.cancelled()?;
+            if !test {
+                if let Some(failure) = tun_failure_since(&log, offset) {
+                    result = Err(failure.into());
+                }
+            }
+            match result {
+                Err(error) if !test && !retry && retryable_startup_error(&error) => {
+                    // Only replace the core we just launched. Keep zapret, the validated
+                    // config and the exact same strategy/endpoint for this one retry.
+                    self.cancelled()?;
+                    self.log(&format!(
+                        "[warp] {}. Retrying the same endpoint with a fresh mihomo instance.",
+                        error_reason(&error)
+                    ));
+                    self.state(true, "Повторяю подключение WARP…");
+                    self.children.pop();
+                    self.pause(Duration::from_secs(1))?;
+                    retry = true;
+                }
+                result => break result?,
+            }
+        };
+        self.cancelled()?;
         self.stage(STAGES, "Готово");
         self.item(2, &format!("WARP отвечает · {delay} мс"), true);
         self.log(&format!("[warp] Connected in {delay} ms"));
@@ -1066,7 +1200,7 @@ impl Engine {
     /// anycast shortlist for the most likely profiles and stops at the first
     /// success. The full 168-pair catalog search remains available from the
     /// Profiles page.
-    fn quick_recovery(&mut self, mut settings: Settings) -> Result<()> {
+    fn quick_recovery(&mut self, mut settings: Settings) -> Result<Settings> {
         self.prepare()?;
         let catalog = strategies::load(&self.root).context("Failed to load the WARP catalog")?;
         let mut profiles: Vec<usize> = (0..catalog.len()).collect();
@@ -1099,8 +1233,10 @@ impl Engine {
         let pairs: Vec<(usize, usize)> = profiles
             .iter()
             .flat_map(|profile| endpoints.iter().map(move |endpoint| (*profile, *endpoint)))
+            .filter(|pair| *pair != (settings.strategy, first_endpoint))
             .collect();
-        let budget = crate::engine::pick_budget(&self.root).min(Duration::from_millis(1500));
+        let total = pairs.len();
+        let budget = PICK_BUDGET_MIN;
         self.log(&format!(
             "[warp] Quick recovery: {} profiles, {} endpoints, {:.1} s per attempt",
             profiles.len(),
@@ -1113,28 +1249,25 @@ impl Engine {
             settings.endpoint = catalog.endpoints[endpoint].clone();
             self.state(
                 true,
-                &format!(
-                    "Быстрый подбор WARP · {}/{}",
-                    attempt + 1,
-                    profiles.len() * endpoints.len()
-                ),
+                &format!("Быстрый подбор WARP · {}/{}", attempt + 1, total),
             );
             let result = self.start_inner(&settings, true, budget, attempt == 0);
             self.stop();
             self.cancelled()?;
-            crate::features::record(&self.root, index, result.as_ref().ok().copied())?;
-            if let Ok(delay) = result {
-                settings.save(&self.root)?;
+            let delay = match result {
+                Ok(delay) => Some(delay),
+                Err(error) if error.is::<WarpTimeout>() => None,
+                Err(error) => return Err(error),
+            };
+            crate::features::record(&self.root, index, delay)?;
+            if let Some(delay) = delay {
                 self.log(&format!(
                     "[warp] Selected profile #{} at {} ({} ms)",
                     index + 1,
                     settings.endpoint,
                     delay
                 ));
-                let _ = self
-                    .events
-                    .send(Event::Selected(index, settings.endpoint.clone()));
-                return Ok(());
+                return Ok(settings);
             }
         }
         bail!("Quick recovery failed. Run the full profile search.")
@@ -1248,8 +1381,8 @@ impl Engine {
         }
         bail!("No profile passed. See data/strategy-results.json.")
     }
-    fn delay(&self, port: u16, timeout: Duration) -> Result<u64> {
-        let result = probe_delay(port, READY_TIMEOUT, timeout, || {
+    fn delay(&self, port: u16, ready: Duration, timeout: Duration) -> Result<u64> {
+        probe_delay(port, ready, timeout, || {
             self.cancelled()?;
             if self
                 .children
@@ -1259,11 +1392,7 @@ impl Engine {
                 bail!("Component exited during the connection test");
             }
             Ok(())
-        });
-        if result.is_err() {
-            self.item(2, "WARP не отвечает", false);
-        }
-        result
+        })
     }
     fn check(&mut self) -> Result<()> {
         if !self.running {
@@ -1288,7 +1417,7 @@ impl Engine {
             self.state(false, "Отключено");
             return Ok(());
         }
-        let delay = self.delay(9090, CONNECT_BUDGET)?;
+        let delay = self.delay(9090, READY_TIMEOUT, CONNECT_BUDGET)?;
         self.begin_vless_check();
         self.item(2, &format!("WARP отвечает · {delay} мс"), true);
         self.log(&format!("[warp] Check passed in {delay} ms"));
@@ -1349,7 +1478,7 @@ impl Engine {
 
     /// Проверка живого подключения; `true`, если WARP ответил.
     fn refresh_health(&mut self) -> bool {
-        match self.delay(9090, CONNECT_BUDGET) {
+        match self.delay(9090, READY_TIMEOUT, CONNECT_BUDGET) {
             Ok(delay) => {
                 self.item(2, &format!("WARP отвечает · {delay} мс"), true);
                 self.state(false, "Подключено");
@@ -1357,8 +1486,12 @@ impl Engine {
                 true
             }
             Err(error) if !self.cancel.load(Ordering::Relaxed) => {
-                self.item(2, "WARP не отвечает", false);
                 self.log(&format!("[warp] Check failed: {}", error_reason(&error)));
+                if !error.is::<WarpTimeout>() {
+                    self.state(false, "Не удалось проверить WARP");
+                    return true;
+                }
+                self.item(2, "WARP не отвечает", false);
                 self.state(false, "Нет связи с WARP");
                 false
             }
@@ -1411,6 +1544,13 @@ fn vless_config(template: &str, nodes: &[Vless]) -> Result<String> {
             &format!("RULE-SET,{rule},AI-VLESS"),
         );
     }
+    // Route only the regional resolvers through the selected exit. Keep bootstrap
+    // DNS for the proxy host and the WARP-only update listener independent.
+    config = config.replace("#WARP # regional", "#AI-VLESS # regional");
+    config = config.replace(
+        "  - PROCESS-NAME,agy.exe,WARP\n",
+        "  - PROCESS-NAME,agy.exe,AI-VLESS\n",
+    );
     Ok(config)
 }
 
@@ -1797,14 +1937,18 @@ mod tests {
         ];
         let config = vless_config(&template, &nodes).unwrap();
         assert_eq!(config.matches("    type: vless\n").count(), 2);
-        assert_eq!(config.matches(",AI-VLESS\n").count(), 3);
+        assert_eq!(config.matches(",AI-VLESS\n").count(), 4);
+        assert!(config.contains("  - PROCESS-NAME,agy.exe,AI-VLESS\n"));
+        assert_eq!(config.matches("#AI-VLESS # regional").count(), 2);
+        assert!(config.contains("  - RULE-SET,youtube,WARP\n"));
+        assert!(config.contains("  - RULE-SET,telegram-адреса-доп,WARP,no-resolve\n"));
         assert!(config.contains("      - AI-VLESS-1\n      - AI-VLESS-2\n"));
         assert!(config.contains("  - MATCH,DIRECT\n"));
         for line in template.lines().filter(|line| line.ends_with(",WARP")) {
             let regional = ["региональные-домены", "локальные-нейросети", "нейросети"]
                 .iter()
                 .any(|rule| line.contains(&format!("RULE-SET,{rule},")));
-            if !regional {
+            if !regional && !line.contains("PROCESS-NAME,agy.exe,") {
                 assert!(config.contains(line), "{line}");
             }
         }
@@ -1823,6 +1967,34 @@ mod tests {
     }
 
     #[test]
+    fn only_current_tun_conflicts_and_warp_timeouts_allow_one_fresh_core() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("target/test-tun-startup.log");
+        fs::write(&path, "Start TUN listening error: previous failure\n").unwrap();
+        let offset = fs::metadata(&path).unwrap().len();
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "[TUN] Tun adapter listening at: Meta").unwrap();
+        assert_eq!(tun_failure_since(&path, offset), None);
+        writeln!(file, "Start TUN listening error: configure tun interface: set ipv4 address: The object already exists.").unwrap();
+        let conflict = tun_failure_since(&path, offset).unwrap();
+        assert_eq!(conflict, TunFailure::AddressInUse);
+        assert!(retryable_startup_error(&conflict.into()));
+        let linux_offset = file.metadata().unwrap().len();
+        writeln!(file, "Start TUN listening error: add route: file exists").unwrap();
+        assert_eq!(
+            tun_failure_since(&path, linux_offset),
+            Some(TunFailure::AddressInUse)
+        );
+        assert!(retryable_startup_error(&WarpTimeout(STARTUP_BUDGET).into()));
+        writeln!(file, "Start TUN listening error: permission denied").unwrap();
+        let fatal = tun_failure_since(&path, offset).unwrap();
+        assert_eq!(fatal, TunFailure::Other);
+        assert!(!retryable_startup_error(&fatal.into()));
+        assert!(!retryable_startup_error(&anyhow::anyhow!("Cancelled")));
+        drop(file);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn stalled_probe_obeys_total_budget() {
         use std::io::Read;
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
@@ -1838,35 +2010,94 @@ mod tests {
         assert!(started.elapsed() < Duration::from_millis(750));
         worker.join().unwrap();
     }
+    fn respond(server: &TcpListener, expected: &str, body: &str) {
+        use std::io::{BufRead, BufReader};
+        let (mut socket, _) = server.accept().unwrap();
+        let mut reader = BufReader::new(&socket);
+        let mut request = String::new();
+        reader.read_line(&mut request).unwrap();
+        assert!(request.contains(expected), "{request}");
+        for line in reader.lines() {
+            if line.unwrap().is_empty() {
+                break;
+            }
+        }
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+    }
+
+    const GROUP: &str = "GET /proxies/WARP HTTP";
+    const READY: &str = r#"{"all":["WARP-WG"]}"#;
+
     #[test]
     fn available_probe_returns_immediately() {
-        use std::io::Read;
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = server.local_addr().unwrap().port();
-        // Два запроса: /version (готовность) и delay-тест.
         let worker = thread::spawn(move || {
-            for _ in 0..2 {
-                let (mut socket, _) = server.accept().unwrap();
-                let _ = socket.read(&mut [0; 2048]);
-                socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"delay\":42}").unwrap();
-            }
+            respond(&server, GROUP, READY);
+            respond(&server, "GET /proxies/WARP/delay?", r#"{"delay":42}"#);
         });
         let second = Duration::from_secs(1);
         assert_eq!(probe_delay(port, second, second, || Ok(())).unwrap(), 42);
         worker.join().unwrap();
     }
+
+    #[test]
+    fn empty_provider_waits_then_stalled_target_leaves_time_for_another() {
+        use std::io::Read;
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let worker = thread::spawn(move || {
+            respond(&server, GROUP, r#"{"all":["COMPATIBLE"]}"#);
+            respond(&server, GROUP, READY);
+            let (mut first, _) = server.accept().unwrap();
+            let mut request = [0; 2048];
+            let n = first.read(&mut request).unwrap();
+            assert!(String::from_utf8_lossy(&request[..n]).contains("www.gstatic.com"));
+            // Keep the first socket open while the second target succeeds.
+            respond(&server, "1.1.1.1", r#"{"delay":75}"#);
+        });
+        let second = Duration::from_secs(1);
+        assert_eq!(probe_delay(port, second, second, || Ok(())).unwrap(), 75);
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn cancellation_during_probe_does_not_trigger_recovery() {
+        let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = server.local_addr().unwrap().port();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let worker = thread::spawn(move || {
+            respond(&server, GROUP, READY);
+            let (socket, _) = server.accept().unwrap();
+            flag.store(true, Ordering::Relaxed);
+            drop(socket);
+        });
+        let second = Duration::from_secs(1);
+        let error = probe_delay(port, second, second, || {
+            if cancel.load(Ordering::Relaxed) {
+                bail!("Cancelled");
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "Cancelled");
+        worker.join().unwrap();
+    }
+
     #[test]
     fn tunnel_budget_starts_after_core_is_ready() {
         use std::io::Read;
         let server = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = server.local_addr().unwrap().port();
         let worker = thread::spawn(move || {
-            // /version отвечает сразу, delay-тест зависает — как WARP, который молчит.
-            let (mut socket, _) = server.accept().unwrap();
-            let _ = socket.read(&mut [0; 2048]);
-            socket
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}")
-                .unwrap();
+            thread::sleep(Duration::from_millis(150));
+            respond(&server, GROUP, READY);
             let (mut socket, _) = server.accept().unwrap();
             let _ = socket.read(&mut [0; 2048]);
             thread::sleep(Duration::from_secs(1));
@@ -1881,6 +2112,7 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(error.contains("WARP не ответил"), "{error}");
+        assert!(started.elapsed() >= Duration::from_millis(430));
         assert!(started.elapsed() < Duration::from_millis(900));
         worker.join().unwrap();
     }

@@ -30,6 +30,7 @@ internal data class RegionalRoutes(val nodes: List<JSONObject>, val skipped: Int
         for (rule in listOf("региональные-домены", "локальные-нейросети", "нейросети")) {
             config = config.replace("  - RULE-SET,$rule,WARP\n", "  - RULE-SET,$rule,AI-VLESS\n")
         }
+        config = config.replace("#WARP # regional", "#AI-VLESS # regional")
         // JSON objects are YAML flow mappings. No URI parameter is interpolated as YAML.
         return config.replaceFirst("\nproxies:\n", "\nproxies:\n$proxies")
             .replaceFirst("\nproxy-groups:\n", "\nproxy-groups:\n$group")

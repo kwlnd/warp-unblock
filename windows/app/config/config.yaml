@@ -77,9 +77,12 @@ dns:
     - https://8.8.8.8/dns-query#DIRECT
     - https://94.140.14.14/dns-query#DIRECT
   nameserver-policy:
+    rule-set:локальные-напрямую:
+      - https://77.88.8.8/dns-query#DIRECT
+      - https://8.8.8.8/dns-query#DIRECT
     rule-set:локальные-нейросети,нейросети,региональные-домены:
-      - https://8.8.8.8/dns-query#WARP
-      - https://1.1.1.1/dns-query#WARP
+      - https://8.8.8.8/dns-query#WARP # regional
+      - https://1.1.1.1/dns-query#WARP # regional
     # Приватные домены → системный DNS
     rule-set:локальные-домены:
       - system
@@ -107,11 +110,11 @@ dns:
       - https://1.1.1.1/dns-query#WARP
       - https://8.8.8.8/dns-query#WARP
     # Telegram
-    rule-set:telegram-домены:
+    rule-set:telegram-домены,telegram-домены-мои:
       - https://8.8.8.8/dns-query#WARP
       - https://94.140.14.14/dns-query#WARP
     # Российские домены → напрямую
-    rule-set:локальные-напрямую,мои-напрямую,российские-домены:
+    rule-set:мои-напрямую,российские-домены:
       - https://77.88.8.8/dns-query#DIRECT
       - https://8.8.8.8/dns-query#DIRECT
 
@@ -135,8 +138,7 @@ proxies:
 #  ГРУППЫ ПРОКСИ
 # ============================================================================
 proxy-groups:
-  # Единственная группа: mihomo не умеет направлять правила прямо в прокси из провайдера.
-  # Это не селектор — выбирать нечего, весь проксируемый трафик идёт в WARP.
+  # Группа для сетевых блокировок. Региональный выход добавляется при загрузке ключа.
   - name: WARP
     type: fallback
     use:
@@ -355,7 +357,58 @@ rule-providers:
     url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/lists/direct.mrs
     path: ./rule-sets/my-direct.mrs
 
-  # Локальные списки из lists\ — правятся руками, подхватываются без пересборки.
+  telegram-адреса-доп:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: ipcidr
+    format: mrs
+    url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/rules/telegram-extra-ips.mrs
+    path: ./rule-sets/additional-telegram-ips.mrs
+
+  telegram-домены-мои:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/lists/telegram.mrs
+    path: ./rule-sets/additional-telegram-domains.mrs
+
+  торрент-трекеры:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: domain
+    format: mrs
+    url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/rules/torrent-trackers.mrs
+    path: ./rule-sets/torrent-trackers.mrs
+
+  торрент-клиенты:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/rules/torrent-clients.yaml
+    path: ./rule-sets/torrent-clients.yaml
+
+  российские-приложения:
+    type: http
+    proxy: WARP
+    interval: 86400
+    behavior: classical
+    format: yaml
+    url: https://raw.githubusercontent.com/kwlnd/mihomo-routing/release/rules/ru-apps.yaml
+    path: ./rule-sets/ru-apps.yaml
+
+  мои-адреса-в-обход:
+    type: inline
+    payload:
+      - IP-CIDR,172.232.25.131/32 #IP для чата Warframe (Пример)
+    behavior: classical
+
+  # Локальные списки применяются при следующем подключении.
   # Путь вне папки mihomo разрешён через SAFE_PATHS в приложении.
   локальные-в-обход:
     type: file
@@ -369,13 +422,41 @@ rule-providers:
     format: text
     path: ../../app/config/lists/ai-domains.txt
 
-  # Встроенный минимум не зависит от сохранённого пользовательского списка.
+  # Эти сервисы могли остаться в старом списке блокировок после обновления.
+  # Прямые исключения пользователя по-прежнему имеют приоритет.
   региональные-домены:
     type: inline
     behavior: domain
     payload:
       - +.deepl.com
       - +.deeplusercontent.com
+      - +.daily-cloudcode-pa.googleapis.com
+      - +.cloudcode-pa.googleapis.com
+      - +.generativelanguage.googleapis.com
+      - +.proactivebackend-pa.googleapis.com
+      - +.robinfrontend-pa.googleapis.com
+      - +.aisandbox-pa.googleapis.com
+      - +.alkalimakersuite-pa.clients6.google.com
+      - +.aistudio.google.com
+      - +.gemini.google.com
+      - +.notebooklm.google.com
+      - +.notebook.google.com
+      - +.jules.google.com
+      - +.flow.google.com
+      - +.ai.google.dev
+      - +.labs.google
+      - +.artificialanalysis.ai
+      - +.notion.so
+      - +.notion.site
+      - +.notion.com
+      - +.notionusercontent.com
+      - +.grammarly.com
+      - +.canva.com
+      - +.figma.com
+      - +.docker.com
+      - +.docker.io
+      - +.copilot.github.com
+      - +.githubcopilot.com
 
   локальные-напрямую:
     type: file
@@ -394,8 +475,12 @@ rule-providers:
       - IP-CIDR,169.254.0.0/16
       - IP-CIDR,172.16.0.0/12
       - IP-CIDR,192.0.0.0/24
+      - IP-CIDR,192.0.2.0/24
+      - IP-CIDR,192.88.99.0/24
       - IP-CIDR,192.168.0.0/16
       - IP-CIDR,198.18.0.0/15
+      - IP-CIDR,198.51.100.0/24
+      - IP-CIDR,203.0.113.0/24
       - IP-CIDR,224.0.0.0/3
       - IP-CIDR,::/127
       - IP-CIDR,fc00::/7
@@ -412,88 +497,78 @@ rule-providers:
 #  ПРАВИЛА МАРШРУТИЗАЦИИ
 # ============================================================================
 rules:
-  # DNS hijack
   - DST-PORT,53,DNS-OUT
-
-  # Локальная сеть → DIRECT
   - RULE-SET,локальные-адреса,DIRECT,no-resolve
   - RULE-SET,локальные-домены,DIRECT
-
-  # Сторонние VPN-клиенты не заворачиваем в WARP
-  - PROCESS-NAME-REGEX,(?i).*wireguard.*,DIRECT
-
-  # VPN / remote-desktop
   - PROCESS-NAME-REGEX,(?i).*tailscale.*,DIRECT
+  - PROCESS-NAME-REGEX,(?i).*wireguard.*,DIRECT
   - PROCESS-NAME-REGEX,(?i).*netbird.*,DIRECT
+  - PROCESS-NAME-REGEX,(?i).*(2gis|doublegis).*,DIRECT
+  - PROCESS-NAME-REGEX,(?i).*(yandexmaps|yandexnavi|yandex.*map).*,DIRECT
 
-  # Блокировка рекламы
   - RULE-SET,реклама,REJECT
-
-  # Блокировка QUIC (чтобы трафик шёл через TCP, где DPI-обход работает лучше)
-  - RULE-SET,quic,REJECT
-
-  # ---- ОБХОД БЛОКИРОВОК ----
-
-  # User DIRECT overrides other domain routing.
+  - RULE-SET,торрент-клиенты,DIRECT
+  - RULE-SET,торрент-трекеры,DIRECT
+  - PROCESS-NAME-REGEX,(?i).*torrent.*,DIRECT
+  - RULE-SET,российские-приложения,DIRECT
   - RULE-SET,локальные-напрямую,DIRECT
 
-  # Региональные ограничения по умолчанию идут через WARP. Если в настройках
-  # задан VLESS, движок заменяет эти цели на AI-VLESS.
+  # Telegram использует и прямые IP. Его UDP на порту 443 не обязательно QUIC.
+  - RULE-SET,telegram-адреса,WARP,no-resolve
+  - RULE-SET,telegram-адреса-доп,WARP,no-resolve
+  - RULE-SET,telegram-домены,WARP
+  - RULE-SET,telegram-домены-мои,WARP
+  - DOMAIN-REGEX,.*nicegram.*,WARP
+  - PROCESS-NAME-REGEX,(?i).*ayugram.*,WARP
+  - PROCESS-NAME-REGEX,(?i).*telegram.*,WARP
+  - PROCESS-NAME-REGEX,(?i).*nekogram.*,WARP
+  - PROCESS-NAME-REGEX,(?i).*nagram.*,WARP
+  - PROCESS-NAME-REGEX,(?i).*nekox.*,WARP
+  - RULE-SET,quic,REJECT
+
+  # Региональные сервисы проверяем до общих наборов Google, Meta и списков блокировок.
+  # Без загруженных серверов VLESS этот раздел использует WARP.
   - RULE-SET,региональные-домены,WARP
   - RULE-SET,локальные-нейросети,WARP
   - RULE-SET,нейросети,WARP
+  - PROCESS-NAME,agy.exe,WARP
 
-  # Свой список доменов в обход
+  # Сетевые блокировки
   - RULE-SET,локальные-в-обход,WARP
   - RULE-SET,мои-в-обход,WARP
-
-  # YouTube
+  - DOMAIN-REGEX,.*(yummy-?anime|anime-?portal|animedub|anidub|animelib|ikianime|anilibria).*,WARP
   - RULE-SET,youtube,WARP
   - RULE-SET,google,WARP
   - PROCESS-NAME-REGEX,(?i).*youtube.*,WARP
 
-  # Telegram
-  - RULE-SET,telegram-адреса,WARP,no-resolve
-  - RULE-SET,telegram-домены,WARP
-  - PROCESS-NAME-REGEX,(?i).*telegram.*,WARP
-
-  # Discord
+  # Discord, включая голосовые серверы
   - AND,((RULE-SET,cloudflare-адреса),(NETWORK,udp),(DST-PORT,19200-19500)),WARP
   - AND,((RULE-SET,cloudflare-адреса),(NETWORK,udp),(DST-PORT,50000-50100)),WARP
   - AND,((RULE-SET,discord-голос-адреса),(NETWORK,udp),(DST-PORT,50000-50100)),WARP
   - RULE-SET,discord-домены,WARP
   - PROCESS-NAME-REGEX,(?i).*discord.*,WARP
   - PROCESS-NAME-REGEX,(?i).*vesktop.*,WARP
-
-  # Spotify
-  - RULE-SET,spotify,WARP
   - PROCESS-NAME-REGEX,(?i).*spotify.*,WARP
 
-  # Мессенджеры
+  - RULE-SET,spotify,WARP
   - RULE-SET,whatsapp,WARP
   - RULE-SET,signal,WARP
   - RULE-SET,viber,WARP
   - RULE-SET,meta-адреса,WARP,no-resolve
-
-  # Массовые списки заблокированных
   - RULE-SET,заблокированные-itdog,WARP
   - RULE-SET,заблокированные-refilter,WARP
+  - RULE-SET,мои-адреса-в-обход,WARP,no-resolve
   - RULE-SET,порно,WARP
   - RULE-SET,speedtest,WARP
 
-  # ---- DIRECT ----
-
-  # Свой список доменов напрямую
+  # Остальные сайты и приложения
   - RULE-SET,мои-напрямую,DIRECT
+  - DOMAIN-REGEX,.*(avito|miradres|shutterstock|2gis|diginetica|kinescopecdn|researchgate).*,DIRECT
+  - DOMAIN-REGEX,.*(kaspersky|pikabu|wildberries|aliexpress).*,DIRECT
   - RULE-SET,российские-домены,DIRECT
   - RULE-SET,российские-адреса,DIRECT
-
-  # Всё остальное
   - MATCH,DIRECT
 
-# ============================================================================
-#  TUN
-# ============================================================================
 tun:
   enable: true
   stack: gvisor

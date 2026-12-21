@@ -82,6 +82,9 @@ class ScreenshotTest {
         shot("data-dark", night = true, tab = 3, section = 2)
         RuntimeEnvironment.setQualifiers("+w320dp-h640dp")
         shot("home-compact", night = true, tab = 0)
+        shot("settings-compact", night = true, tab = 3)
+        shot("lists-compact", night = false, tab = 2)
+        shot("profiles-compact", night = true, tab = 1)
     }
 
     @Test

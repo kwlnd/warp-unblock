@@ -55,7 +55,9 @@ class Core(private val context: Context) {
         copyAsset("config.yaml", File(home, "config.yaml"))
         for (name in DomainLists.names) {
             val file = File(home, "lists/$name")
-            if (!file.exists()) copyAsset("lists/$name", file)
+            if (!file.exists() || DomainLists.isLegacyDefault(name, file.readText())) {
+                copyAsset("lists/$name", file)
+            }
         }
         File(home, "test.yaml").writeText(
             """
@@ -67,7 +69,7 @@ class Core(private val context: Context) {
             proxy-providers:
               warp:
                 type: file
-                path: ./warp.yaml
+                path: ./test-warp.yaml
             proxy-groups:
               - name: WARP
                 type: fallback
@@ -82,13 +84,13 @@ class Core(private val context: Context) {
     }
 
     /** Провайдер с WireGuard-прокси WARP; формат тот же, что пишет warp.ps1 на Windows. */
-    fun writeProfile(strategy: Strategy, account: WarpAccount) {
+    fun writeProfile(strategy: Strategy, account: WarpAccount, test: Boolean = false) {
         val reserved = if (account.reserved.size == 3) {
             "\n                reserved: " + account.reserved.joinToString(", ", "[", "]")
         } else {
             ""
         }
-        File(home, "warp.yaml").writeText(
+        File(home, if (test) "test-warp.yaml" else "warp.yaml").writeText(
             """
             proxies:
               - name: WARP-WG
@@ -173,13 +175,14 @@ class Core(private val context: Context) {
             .logged(log)
     }
 
-    /**
-     * Сначала ждёт, пока ядро поднимет API, затем отдельно [budgetMillis] на ответ WARP
-     * через delay-тест. Возвращает задержку в мс или null.
-     */
-    fun waitDelay(apiPort: Int, budgetMillis: Long, alive: () -> Boolean): Int? {
-        if (!WarpProbe.waitReady(apiPort, WarpProbe.READY_TIMEOUT_MS, alive)) return null
-        return WarpProbe.waitDelay(apiPort, budgetMillis, alive)
+    internal fun probe(
+        apiPort: Int,
+        budgetMillis: Long,
+        readyMillis: Long = WarpProbe.READY_TIMEOUT_MS,
+        alive: () -> Boolean,
+    ): WarpProbe.Result {
+        if (!WarpProbe.waitReady(apiPort, readyMillis, alive)) return WarpProbe.Result(false)
+        return WarpProbe.Result(true, WarpProbe.waitDelay(apiPort, budgetMillis, alive))
     }
 
     internal fun logChunk(before: Long? = null) = readLogChunk(File(home, "mihomo.log"), before)

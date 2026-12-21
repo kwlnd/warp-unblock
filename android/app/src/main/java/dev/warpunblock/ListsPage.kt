@@ -116,20 +116,18 @@ internal fun ListsPage(editor: ListsEditor = remember { ListsEditor() }) {
     }
     fun toast(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
 
-    BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+    BoxWithConstraints(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp, vertical = 6.dp)) {
         val compact = maxHeight < 410.dp
+        val showCounts = maxWidth >= 350.dp
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).height(maxHeight.coerceAtLeast(290.dp)),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            if (!compact) {
-                Text("Списки доменов", fontSize = 20.sp, fontWeight = FontWeight.SemiBold, color = p.text)
-            }
             Row(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(p.sidebar)
-                    .border(1.dp, p.border, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(4.dp),
+                    .border(1.dp, p.border, RoundedCornerShape(12.dp)).horizontalScroll(rememberScrollState()).padding(2.dp),
             ) {
-                listOf("WARP", "Напрямую", "Регион").forEachIndexed { i, title ->
+                listOf("Блокировки", "Напрямую", "Регион").forEachIndexed { i, title ->
                     val text = editor.drafts[i].text
                     val count = remember(text) { text.lineSequence().count { it.substringBefore('#').isNotBlank() } }
                     val selected = index == i
@@ -137,11 +135,11 @@ internal fun ListsPage(editor: ListsEditor = remember { ListsEditor() }) {
                         Modifier.clip(RoundedCornerShape(9.dp))
                             .then(if (selected) Modifier.background(p.surfaceHover) else Modifier)
                             .selectable(selected, role = Role.Tab) { editor.tab = i }
-                            .padding(horizontal = 10.dp, vertical = 9.dp),
+                            .heightIn(min = 44.dp).padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp),
                     ) {
-                        Text(title, color = if (selected) p.text else p.muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text("$count", color = if (selected) p.accent else p.muted, fontSize = 12.sp)
+                        Text(title, color = if (selected) p.text else p.muted, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                        if (showCounts || selected) Text("$count", color = if (selected) p.accent else p.muted, fontSize = 12.sp)
                     }
                 }
             }
@@ -167,7 +165,7 @@ internal fun ListsPage(editor: ListsEditor = remember { ListsEditor() }) {
                             ListAction("Назад", R.drawable.ic_lucide_arrow_up) { step(-1) }
                             ListAction("Далее", R.drawable.ic_lucide_arrow_down) { step(1) }
                         }
-                        TextButton(onClick = { query = "" }) { Text("Сброс", fontSize = 12.sp) }
+                        ListAction("Сбросить поиск", R.drawable.ic_lucide_x) { query = "" }
                     } else {
                         ListAction("Сортировать", R.drawable.ic_lucide_arrow_up_down, editable) {
                             edit(TextFieldValue(sortDomains(value.text)))
@@ -189,15 +187,19 @@ internal fun ListsPage(editor: ListsEditor = remember { ListsEditor() }) {
                 key(index) {
                     DomainField(value, ::edit, !editable, matches.getOrNull(cursor), query.length, Modifier.weight(1f))
                 }
-                if (!compact || locked) {
-                    val hint = when {
-                        locked -> "Для редактирования отключите соединение и дождитесь завершения операции."
-                        index == 2 -> "Сайты с региональными ограничениями. Один домен на строку."
-                        else -> "Один домен на строку. +.example.com включает поддомены."
-                    }
-                    Text(hint, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp),
-                        color = if (locked) p.warn else p.muted, fontSize = 12.sp)
+                val route = when (index) {
+                    0 -> "Обход блокировок через WARP."
+                    1 -> "Прямое соединение без WARP и регионального сервера."
+                    else -> "Через сервер по ключу VLESS или подписке. Без них — через WARP."
                 }
+                val hint = when {
+                    locked -> "Для правок отключите VPN."
+                    compact -> ""
+                    else -> "Один домен на строку. +.example.com включает поддомены."
+                }
+                Text(listOf(route, hint).filter { it.isNotEmpty() }.joinToString(" "),
+                    Modifier.padding(start = 10.dp, end = 10.dp, bottom = 8.dp),
+                    color = if (locked) p.warn else p.muted, fontSize = 12.sp)
             }
             if (editor.error != null) Text(editor.error.orEmpty(), color = p.error, fontSize = 13.sp)
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -226,7 +228,7 @@ internal fun ListsPage(editor: ListsEditor = remember { ListsEditor() }) {
                             }
                         }
                     }
-                }, enabled = enabled) { Text("Сохранить", fontSize = 13.sp) }
+                }, enabled = enabled, contentPadding = PaddingValues(horizontal = 12.dp)) { Text("Сохранить", fontSize = 13.sp) }
             }
         }
     }
@@ -271,7 +273,7 @@ private fun DomainField(
     }
     BasicTextField(
         value, edit, readOnly = readOnly, onTextLayout = { layout = it },
-        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 14.sp, lineHeight = 24.sp, color = p.text),
+        textStyle = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp, color = p.text),
         cursorBrush = SolidColor(p.accent),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
         visualTransformation = VisualTransformation { source ->
@@ -291,9 +293,9 @@ private fun DomainField(
                 for (line in first..last) {
                     val number = starts.binarySearch(result.getLineStart(line))
                     if (number >= 0) drawContext.canvas.nativeCanvas.drawText(
-                        (number + 1).toString(), 36.dp.toPx(), result.getLineBaseline(line), paint,
+                        (number + 1).toString(), 30.dp.toPx(), result.getLineBaseline(line), paint,
                     )
                 }
-            }.padding(start = 46.dp, end = 10.dp),
+            }.padding(start = 39.dp, end = 8.dp),
     )
 }

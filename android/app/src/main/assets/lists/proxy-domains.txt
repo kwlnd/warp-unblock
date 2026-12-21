@@ -13,18 +13,7 @@ api.ip.sb
 2ip.io
 2ipcore.com
 
-# Нейросети Google (agy, AI Studio, Gemini)
-+.daily-cloudcode-pa.googleapis.com
-+.generativelanguage.googleapis.com
-+.proactivebackend-pa.googleapis.com
-+.alkalimakersuite-pa.clients6.google.com
-+.aistudio.google.com
-+.gemini.google.com
-+.artificialanalysis.ai
-
 # Сервисы с ограниченным доступом в России
-+.deepl.com
-+.deeplusercontent.com
 +.ua
 +.habr.com
 +.seasonvar.ru
@@ -63,13 +52,23 @@ cdn.discordapp.com
 +.t.me
 +.telegram.org
 +.telegram.me
++.telegram.dog
++.exteragram.app
++.swiftgram.app
++.stel.com
++.legra.ph
 +.telesco.pe
 core.telegram.org
 web.telegram.org
 
-# Instagram
+# Instagram и Facebook
 +.instagram.com
 +.cdninstagram.com
++.ig.me
++.facebook.com
++.fbcdn.net
++.messenger.com
++.threads.net
 
 # Twitter / X
 +.twitter.com
@@ -96,36 +95,13 @@ web.telegram.org
 # Patreon
 +.patreon.com
 
-# Notion
-+.notion.so
-+.notion.site
-
-# OpenAI / ChatGPT
-+.openai.com
-chat.openai.com
-+.chatgpt.com
-
-# Anthropic / Claude
-+.anthropic.com
-+.claude.ai
-
-# Perplexity
-+.perplexity.ai
-
-# Hugging Face
-+.huggingface.co
-
 # GitHub
 +.github.com
 +.github.io
 +.githubusercontent.com
 +.githubassets.com
-copilot.github.com
 
-# Docker
-+.docker.com
-+.docker.io
-hub.docker.com
+# Реестр контейнеров
 +.quay.io
 
 # VPN-сервисы
@@ -157,11 +133,6 @@ hub.docker.com
 
 # Archive.org
 +.archive.org
-
-# Инструменты для работы и дизайна
-+.grammarly.com
-+.canva.com
-+.figma.com
 
 # Стриминговые сервисы и соцсети
 +.netflix.com

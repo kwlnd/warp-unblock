@@ -22,6 +22,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -125,8 +126,10 @@ private fun typography(): Typography {
         displayLarge = base.displayLarge.m(), displayMedium = base.displayMedium.m(), displaySmall = base.displaySmall.m(),
         headlineLarge = base.headlineLarge.m(), headlineMedium = base.headlineMedium.m(), headlineSmall = base.headlineSmall.m(),
         titleLarge = base.titleLarge.m().copy(fontWeight = FontWeight.Bold), titleMedium = base.titleMedium.m(), titleSmall = base.titleSmall.m(),
-        bodyLarge = base.bodyLarge.m(), bodyMedium = base.bodyMedium.m(), bodySmall = base.bodySmall.m(),
-        labelLarge = base.labelLarge.m(), labelMedium = base.labelMedium.m(), labelSmall = base.labelSmall.m(),
+        bodyLarge = base.bodyLarge.m().copy(fontSize = 14.sp, lineHeight = 19.sp),
+        bodyMedium = base.bodyMedium.m().copy(fontSize = 13.sp, lineHeight = 18.sp),
+        bodySmall = base.bodySmall.m().copy(fontSize = 12.sp, lineHeight = 16.sp),
+        labelLarge = base.labelLarge.m().copy(fontSize = 13.sp, lineHeight = 17.sp), labelMedium = base.labelMedium.m(), labelSmall = base.labelSmall.m(),
     )
 }
 

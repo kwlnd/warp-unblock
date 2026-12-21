@@ -327,7 +327,50 @@ fn profile(root: &Path) -> Result<String> {
     Ok(text)
 }
 
-pub const LIST_TITLES: [&str; 3] = ["Через WARP", "Напрямую", "Региональные ограничения"];
+pub const LIST_TITLES: [&str; 3] = ["Блокировки", "Напрямую", "Региональные ограничения"];
+
+// The updater keeps edited lists. Only refresh exact 0.1.0 defaults, including
+// their comments, so a saved or hand-edited list always wins.
+pub fn refresh_default_lists(root: &Path) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let defaults = [
+        (
+            "f416bb810040bed96f6da840d8564b79c780514bd59264afba95bfade042cd34",
+            include_str!("../../app/config/lists/proxy-domains.txt"),
+        ),
+        (
+            "49cf13f98f2b0a77e115974830db9d1eb5172e7844bf12101fd0c174075fdb32",
+            include_str!("../../app/config/lists/direct-domains.txt"),
+        ),
+        (
+            "b220866951b3f9ca81e6ca1f7bf8b4c0d61cb93969cf257920eb4b198531fc02",
+            include_str!("../../app/config/lists/ai-domains.txt"),
+        ),
+    ];
+    for (name, (previous, bundled)) in LISTS.iter().zip(defaults) {
+        let path = root.join("app/config/lists").join(name);
+        let Ok(current) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if current == bundled
+            || format!("{:x}", Sha256::digest(current.replace("\r\n", "\n"))) != previous
+        {
+            continue;
+        }
+        let tmp = path.with_extension("txt.upgrade");
+        let mut out = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)?;
+        let result = std::io::Write::write_all(&mut out, bundled.as_bytes());
+        drop(out);
+        if let Err(error) = result.and_then(|_| fs::rename(&tmp, &path)) {
+            let _ = fs::remove_file(tmp);
+            return Err(error.into());
+        }
+    }
+    Ok(())
+}
 
 pub fn read_lists(root: &Path) -> Result<[String; 3]> {
     let values = LISTS
@@ -455,6 +498,31 @@ mod tests {
         assert!(profile_text(&text.replace(key, "bad")).is_err());
         assert!(profile_text(&text.replace(", 2606:4700:110::1/128", "")).is_err());
     }
+    #[test]
+    fn only_untouched_legacy_defaults_are_upgraded() {
+        let root = std::env::temp_dir().join(format!("warp-lists-upgrade-{}", std::process::id()));
+        let lists = root.join("app/config/lists");
+        fs::create_dir_all(&lists).unwrap();
+        let direct =
+            include_str!("../../app/config/lists/direct-domains.txt").replace("\r\n", "\n");
+        let legacy = direct.replace(
+            "# Зоны .ru, .su и .by уже идут напрямую после проверки блокировок.",
+            "+.ru\n+.su\n+.by",
+        );
+        let file = lists.join(LISTS[1]);
+        fs::write(&file, legacy.replace('\n', "\r\n")).unwrap();
+        refresh_default_lists(&root).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap().replace("\r\n", "\n"),
+            direct
+        );
+        let custom = format!("{legacy}+.custom.example\n");
+        fs::write(&file, &custom).unwrap();
+        refresh_default_lists(&root).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), custom);
+        fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn shipped_lists_are_editable() {
         for text in [

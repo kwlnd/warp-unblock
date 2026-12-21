@@ -30,10 +30,16 @@ object Selector {
      * ядро слушает свои порты, а приложение исключено из VPN.
      */
     internal fun probe(core: Core, strategy: Strategy, account: WarpAccount, budget: Long, alive: () -> Boolean): Int? {
-        core.writeProfile(strategy, account)
+        if (!alive()) return null
+        // A live core may still be watching its file provider during automatic recovery.
+        core.writeProfile(strategy, account, test = true)
+        if (!alive()) return null
         val test = core.start(true)
         try {
-            return core.waitDelay(Core.TEST_API_PORT, budget) { test.runningCompat() && alive() }
+            val result = core.probe(Core.TEST_API_PORT, budget) { test.runningCompat() && alive() }
+            if (!alive()) return null
+            check(result.ready && test.runningCompat()) { "Тестовое ядро не загрузило профиль WARP" }
+            return result.delay
         } finally {
             test.stopCompat()
             val stopDeadline = System.nanoTime() + 250_000_000L
@@ -57,7 +63,7 @@ object Selector {
             val results = mutableMapOf<Int, Int>()
             // Режим «лучший»: у профиля достаточно одного рабочего адреса.
             val found = mutableMapOf<Int, String>()
-            val budget = WarpProbe.pickBudget(ProfileStats.load(context).values)
+            val budget = if (testPair != null) WarpProbe.CONNECT_BUDGET_MS else WarpProbe.pickBudget(ProfileStats.load(context).values)
             AppState.log("selector", "${catalog.size} profiles, ${catalog.endpoints.size} endpoints, $budget ms per probe")
             var failed = 0
             for ((attempt, pair) in order.withIndex()) {
@@ -113,6 +119,10 @@ object Selector {
                 ),
             )
         } catch (error: Throwable) {
+            if (cancelled) {
+                AppState.set(UiState())
+                return
+            }
             AppState.log("selector", "Search failed (${error.javaClass.simpleName})")
             AppState.set(UiState(Phase.ERROR, "Подбор не удался", error.message ?: ""))
         }

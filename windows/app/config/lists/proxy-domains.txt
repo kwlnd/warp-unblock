@@ -13,7 +13,6 @@ api.ip.sb
 2ip.io
 2ipcore.com
 
-
 # Сервисы с ограниченным доступом в России
 +.ua
 +.habr.com
@@ -53,13 +52,23 @@ cdn.discordapp.com
 +.t.me
 +.telegram.org
 +.telegram.me
++.telegram.dog
++.exteragram.app
++.swiftgram.app
++.stel.com
++.legra.ph
 +.telesco.pe
 core.telegram.org
 web.telegram.org
 
-# Instagram
+# Instagram и Facebook
 +.instagram.com
 +.cdninstagram.com
++.ig.me
++.facebook.com
++.fbcdn.net
++.messenger.com
++.threads.net
 
 # Twitter / X
 +.twitter.com
@@ -86,27 +95,13 @@ web.telegram.org
 # Patreon
 +.patreon.com
 
-# Notion
-+.notion.so
-+.notion.site
-
-# OpenAI / ChatGPT
-chat.openai.com
-
-
-
-
 # GitHub
 +.github.com
 +.github.io
 +.githubusercontent.com
 +.githubassets.com
-copilot.github.com
 
-# Docker
-+.docker.com
-+.docker.io
-hub.docker.com
+# Реестр контейнеров
 +.quay.io
 
 # VPN-сервисы
@@ -138,11 +133,6 @@ hub.docker.com
 
 # Archive.org
 +.archive.org
-
-# Инструменты для работы и дизайна
-+.grammarly.com
-+.canva.com
-+.figma.com
 
 # Стриминговые сервисы и соцсети
 +.netflix.com

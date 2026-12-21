@@ -65,6 +65,10 @@ class RegionalTest {
             assertTrue(position < yaml.indexOf("RULE-SET,локальные-в-обход,WARP"))
         }
         assertTrue(yaml.contains("RULE-SET,youtube,WARP"))
+        assertEquals(2, yaml.lines().count { "#AI-VLESS # regional" in it })
+        assertTrue(yaml.contains("RULE-SET,telegram-адреса-доп,WARP,no-resolve"))
+        assertTrue(yaml.contains("RULE-SET,telegram-домены-мои,WARP"))
+        assertTrue(yaml.contains("RULE-SET,meta-адреса,WARP,no-resolve"))
         assertNotNull(routes.warning(null))
         assertNull(routes.warning(75))
     }

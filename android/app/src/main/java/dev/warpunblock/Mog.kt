@@ -110,6 +110,7 @@ fun Text(
     modifier = modifier,
     color = color,
     fontSize = fontSize,
+    lineHeight = if (fontSize == TextUnit.Unspecified) style.lineHeight else fontSize * 1.35f,
     fontWeight = fontWeight,
     fontFamily = fontFamily,
     textAlign = textAlign,

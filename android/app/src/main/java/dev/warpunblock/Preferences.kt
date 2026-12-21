@@ -29,8 +29,8 @@ class Preferences(context: Context) {
         get() = prefs.getBoolean("auto", false)
         set(value) { prefs.edit().putBoolean("auto", value).apply() }
     var appMode: String
-        get() = prefs.getString("mode", "all") ?: "all"
-        set(value) { require(value in listOf("all", "allow", "exclude")); prefs.edit().putString("mode", value).apply() }
+        get() = prefs.getString("mode", "rules") ?: "rules"
+        set(value) { require(value in listOf("rules", "all", "allow", "exclude")); prefs.edit().putString("mode", value).apply() }
     var apps: Set<String>
         get() = prefs.getStringSet("apps", emptySet())!!.toSet()
         set(value) { prefs.edit().putStringSet("apps", value.toSet()).apply() }
@@ -57,6 +57,19 @@ class Preferences(context: Context) {
 /** Portable domain-list v1; identical rules on Windows and Android. */
 object DomainLists {
     val names = listOf("proxy-domains.txt", "direct-domains.txt", "ai-domains.txt")
+    // Fingerprint the complete old file, comments included. Never merge into user edits.
+    internal fun isLegacyDefault(name: String, data: String): Boolean {
+        val expected = when (name) {
+            "proxy-domains.txt" -> "dac7e0d24d09651ce23d340941760e3a643163e337af0f4065ff9225de435386"
+            "direct-domains.txt" -> "49cf13f98f2b0a77e115974830db9d1eb5172e7844bf12101fd0c174075fdb32"
+            "ai-domains.txt" -> "b220866951b3f9ca81e6ca1f7bf8b4c0d61cb93969cf257920eb4b198531fc02"
+            else -> return false
+        }
+        val bytes = data.replace("\r\n", "\n").toByteArray()
+        return java.security.MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(it) } == expected
+    }
+
     fun normalize(text: String): String {
         require(text.toByteArray(Charsets.UTF_8).size <= 256 * 1024) { "Список больше 256 КиБ" }
         val entries = sortedSetOf<String>()
@@ -79,10 +92,14 @@ object DomainLists {
     }
     fun read(context: Context, name: String): String {
         val file = file(context, name)
-        return if (file.isFile) file.readText() else context.assets.open("lists/$name").bufferedReader().use { it.readText() }
+        if (file.isFile) {
+            val text = file.readText()
+            if (!isLegacyDefault(name, text)) return text
+        }
+        return context.assets.open("lists/$name").bufferedReader().use { it.readText() }
     }
     fun save(context: Context, proxy: String, direct: String, ai: String): List<String> {
-        val titles = listOf("Через WARP", "Напрямую", "Региональные сервисы")
+        val titles = listOf("Блокировки", "Напрямую", "Региональные сервисы")
         val normalized = listOf(proxy, direct, ai).mapIndexed { index, text ->
             try { normalize(text) } catch (error: IllegalArgumentException) {
                 throw IllegalArgumentException("${titles[index]}: ${error.message}", error)

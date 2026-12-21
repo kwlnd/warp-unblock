@@ -5,6 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
@@ -13,6 +14,15 @@ import androidx.core.app.ServiceCompat
 import hev.htproxy.TProxyService
 import java.io.File
 
+/** In explicit modes only the user's choices apply. The VPN process must always bypass itself. */
+internal fun vpnPackages(mode: String, self: String, selected: Set<String>, defaults: () -> Set<String>): Set<String> =
+    when (mode) {
+        "allow" -> selected - self
+        "exclude" -> selected + self
+        "rules" -> defaults() + self
+        else -> setOf(self)
+    }
+
 /**
  * VPN-сервис: поднимает ядро mihomo (локальный mixed-порт), создаёт TUN и пробрасывает его в ядро
  * через hev-socks5-tunnel. Само приложение исключено из VPN, чтобы WireGuard-трафик ядра не зациклился.
@@ -20,7 +30,7 @@ import java.io.File
 class WarpVpnService : VpnService() {
     private var worker: Thread? = null
     @Volatile private var stopping = false
-    private var mihomo: Process? = null
+    @Volatile private var mihomo: Process? = null
     private var tun: ParcelFileDescriptor? = null
     private var tproxy: TProxyService? = null
     private var account: WarpAccount? = null
@@ -62,16 +72,29 @@ class WarpVpnService : VpnService() {
             core.writeProfile(strategy, account)
             core.prepareRegional()
             if (stopping) return
-            val process = core.start(false)
-            mihomo = process
-            AppState.set(UiState(Phase.BUSY, "Подключаю…", "Проверяю тоннель WARP"))
-            val delay = core.waitDelay(Core.API_PORT, WarpProbe.CONNECT_BUDGET_MS) { process.runningCompat() && !stopping }
+            val result = WarpProbe.startup({ !stopping }) { budget ->
+                val retry = mihomo != null
+                if (retry) {
+                    AppState.log("warp", "Retrying the same profile and endpoint with a fresh core")
+                    stopCoreForRestart()
+                }
+                if (stopping) return@startup WarpProbe.Result(false)
+                val detail = if (retry) "Повторяю проверку на том же адресе" else "Проверяю тоннель WARP"
+                AppState.set(UiState(Phase.BUSY, "Подключаю…", detail))
+                val current = startCore(core) ?: return@startup WarpProbe.Result(false)
+                core.probe(Core.API_PORT, budget, WarpProbe.STARTUP_READY_MS) { !stopping && current.runningCompat() }
+            } ?: return
             if (stopping) return
+            val process = mihomo ?: return
+            check(process.runningCompat()) { "Ядро остановилось при запуске.\n" + core.logTail(8) }
+            check(result.ready) { "Ядро не загрузило профиль WARP.\n" + core.logTail(8) }
+            val delay = result.delay
             ProfileStats.record(this, AppState.strategyIndex.value, delay)
             if (delay == null) {
-                AppState.log("warp", "Initial probe timed out")
-                error("WARP не ответил. Попробуйте другой профиль или автоподбор.\n" + core.logTail(8))
+                AppState.log("warp", "Neither probe target responded after retrying the same pair")
+                error("Не удалось проверить WARP по двум адресам. Проверьте интернет или попробуйте автоподбор.")
             }
+            if (stopping) return
             AppState.log("warp", "Latency $delay ms")
             establishTun()
             AppState.log("vpn", "Tunnel started")
@@ -88,6 +111,24 @@ class WarpVpnService : VpnService() {
                 shutdown(UiState(Phase.ERROR, "Не удалось подключиться", error.message ?: ""))
             }
         }
+    }
+
+    private fun startCore(core: Core): Process? {
+        if (stopping) return null
+        val process = core.start(false)
+        mihomo = process
+        // A stop action may arrive between ProcessBuilder.start() and publication.
+        if (!stopping) return process
+        process.stopCompat()
+        return null
+    }
+
+    private fun stopCoreForRestart() {
+        val old = mihomo ?: return
+        old.stopCompat()
+        val deadline = System.nanoTime() + 2_000_000_000L
+        while (!stopping && old.runningCompat() && System.nanoTime() < deadline) Thread.sleep(20)
+        check(stopping || !old.runningCompat()) { "Не удалось остановить ядро перед повторным запуском" }
     }
 
     private fun checkRegional(core: Core, warpDelay: Int) {
@@ -110,20 +151,31 @@ class WarpVpnService : VpnService() {
             .addRoute("::", 0)
             .addDnsServer("1.1.1.1")
         val preferences = Preferences(this)
-        val installed = preferences.apps.filter { pkg ->
-            pkg != packageName && runCatching { packageManager.getApplicationInfo(pkg, 0) }.isSuccess
-        }
-        when (preferences.appMode) {
-            "allow" -> {
-                check(installed.isNotEmpty()) { "Выберите хотя бы одно установленное приложение для VPN" }
-                installed.forEach { builder.addAllowedApplication(it) }
+        val mode = preferences.appMode
+        val packages = vpnPackages(mode, packageName, preferences.apps) {
+            val direct = try {
+                assets.open("lists/direct-android-packages.txt").bufferedReader().useLines { lines ->
+                    lines.map(String::trim).filter(String::isNotEmpty).toSet()
+                }
+            } catch (_: java.io.IOException) {
+                AppState.log("vpn", "Bundled app exclusions unavailable, keeping apps inside VPN")
+                return@vpnPackages emptySet()
             }
-            "exclude" -> {
-                builder.addDisallowedApplication(packageName)
-                installed.forEach { builder.addDisallowedApplication(it) }
+            @Suppress("DEPRECATION")
+            packageManager.getInstalledApplications(0).mapNotNullTo(mutableSetOf()) { app ->
+                app.packageName.takeIf { it in direct }
             }
-            else -> builder.addDisallowedApplication(packageName)
         }
+        var applied = 0
+        for (pkg in packages) {
+            try {
+                if (mode == "allow") builder.addAllowedApplication(pkg) else builder.addDisallowedApplication(pkg)
+                applied++
+            } catch (_: PackageManager.NameNotFoundException) {
+                // An app can disappear between enumeration and VPN setup.
+            }
+        }
+        check(mode != "allow" || applied > 0) { "Выберите хотя бы одно установленное приложение для VPN" }
         val fd = builder.establish() ?: error("Система не выдала VPN-интерфейс (разрешение отозвано?)")
         tun = fd
         val config = File(filesDir, "hev.yml")
@@ -163,8 +215,16 @@ class WarpVpnService : VpnService() {
             }
             if (++counter < 30) continue
             counter = 0
-            val delay = core.waitDelay(Core.API_PORT, WarpProbe.CONNECT_BUDGET_MS) { process.runningCompat() && !stopping }
+            val result = core.probe(Core.API_PORT, WarpProbe.HEALTH_BUDGET_MS) { !stopping && process.runningCompat() }
             if (stopping) return
+            if (!result.ready) {
+                AppState.delay.value = null
+                failures = 0
+                counter = 20
+                AppState.set(UiState(Phase.CONNECTED, "Проверка WARP недоступна", "Ядро не ответило, повторю через 10 с"))
+                continue
+            }
+            val delay = result.delay
             AppState.delay.value = delay
             if (delay != null) {
                 failures = 0
@@ -208,29 +268,34 @@ class WarpVpnService : VpnService() {
             val strategy = catalog.resolve(index, endpoint)
             val address = catalog.endpoints[endpoint]
             AppState.set(UiState(Phase.BUSY, "WARP пропал · ищу адрес", "${attempt + 1}/${order.size} · ${strategy.name} · $address"))
-            val delay = runCatching { Selector.probe(core, strategy, account, budget) { !stopping } }.getOrNull()
-            ProfileStats.record(this, index, delay)
-            if (delay == null || stopping) continue
-            AppState.selectPair(index, address)
-            AppState.log("warp", "Switching to profile ${index + 1} at $address ($delay ms)")
-            core.writeProfile(strategy, account)
-            mihomo?.let { old ->
-                old.stopCompat()
-                val deadline = System.nanoTime() + 2_000_000_000L
-                while (old.runningCompat() && System.nanoTime() < deadline) Thread.sleep(20)
-            }
-            val fresh = runCatching { core.start(false) }.getOrElse {
-                AppState.log("mihomo", "Restart failed (${it.javaClass.simpleName})")
+            val delay = runCatching { Selector.probe(core, strategy, account, budget) { !stopping } }.getOrElse {
+                if (!stopping) {
+                    AppState.log("mihomo", "Could not test replacement profile (${it.javaClass.simpleName})")
+                    AppState.set(UiState(Phase.CONNECTED, "Подбор недоступен", "Повторю проверку текущего профиля позже"))
+                    updateNotification("Подбор недоступен")
+                }
                 return null
             }
-            mihomo = fresh
-            val ok = core.waitDelay(Core.API_PORT, WarpProbe.CONNECT_BUDGET_MS) { fresh.runningCompat() && !stopping }
+            if (stopping) return null
+            ProfileStats.record(this, index, delay)
+            if (delay == null) continue
+            AppState.log("warp", "Switching to profile ${index + 1} at $address ($delay ms)")
+            stopCoreForRestart()
+            if (stopping) return null
+            core.writeProfile(strategy, account)
+            val fresh = startCore(core) ?: return null
+            val result = core.probe(Core.API_PORT, WarpProbe.CONNECT_BUDGET_MS, WarpProbe.STARTUP_READY_MS) {
+                !stopping && fresh.runningCompat()
+            }
+            if (stopping) return null
+            AppState.selectPair(index, address)
+            val ok = result.delay
             AppState.delay.value = ok
             AppState.set(
                 if (ok != null) UiState(Phase.CONNECTED, "Обход работает", "WARP отвечает · $ok мс")
                 else UiState(Phase.CONNECTED, "Нет связи с WARP", "Новый профиль не ответил, повторю проверку"),
             )
-            updateNotification("Обход работает")
+            updateNotification(if (ok != null) "Обход работает" else "Нет связи с WARP")
             return fresh
         }
         AppState.log("warp", "No response from any profile, retrying later")

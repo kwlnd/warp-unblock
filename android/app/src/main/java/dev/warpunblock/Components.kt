@@ -55,7 +55,7 @@ fun WarpCard(
     modifier: Modifier = Modifier,
     border: Color? = null,
     onClick: (() -> Unit)? = null,
-    padding: Dp = 18.dp,
+    padding: Dp = 12.dp,
     /** Слой под содержимым, но над фоном карточки (например, светящаяся сетка). */
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit,
@@ -77,7 +77,7 @@ fun WarpCard(
         backdrop?.invoke(this)
         Column(
             Modifier.fillMaxWidth().padding(padding),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
             content = content,
         )
     }
@@ -154,7 +154,8 @@ internal fun WavePower(ui: UiState, onClick: () -> Unit) {
         lerp(if (p.dark) Color(0xff40403f) else p.surface, Color(0xffffbf7c), lit),
         lerp(if (p.dark) Color(0xff222222) else p.surfaceHover, Color(0xfff78635), lit),
     )
-    Box(Modifier.fillMaxWidth().height(180.dp), contentAlignment = Alignment.Center) {
+    val small = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 700
+    Box(Modifier.fillMaxWidth().height(if (small) 104.dp else 132.dp), contentAlignment = Alignment.Center) {
         if (!Mog.on) {
             val path = remember { Path() }
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
@@ -182,10 +183,10 @@ internal fun WavePower(ui: UiState, onClick: () -> Unit) {
             }
         }
         val action = when { busy -> "Отменить"; active -> "Отключить"; else -> "Подключить" }
-        Box(Modifier.size(118.dp).clip(CircleShape).background(Brush.linearGradient(gradient))
+        Box(Modifier.size(if (small) 76.dp else 94.dp).clip(CircleShape).background(Brush.linearGradient(gradient))
             .semantics { contentDescription = action }.clickable(onClick = onClick), contentAlignment = Alignment.Center) {
             if (Mog.on) Image(painterResource(renatPhoto(ui)), null, Modifier.fillMaxSize().alpha(0.75f), contentScale = ContentScale.Crop)
-            Lucide(R.drawable.ic_lucide_power, lerp(lerp(p.accent, p.error, fault), p.onAccent, lit), 47.dp)
+            Lucide(R.drawable.ic_lucide_power, lerp(lerp(p.accent, p.error, fault), p.onAccent, lit), if (small) 32.dp else 38.dp)
         }
     }
 }

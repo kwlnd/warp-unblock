@@ -51,6 +51,12 @@ fn run() -> anyhow::Result<()> {
     };
     if !preview {
         update::cleanup(&root);
+        if let Err(error) = features::refresh_default_lists(&root) {
+            engine::append_log(
+                &root,
+                &format!("[lists] Could not update bundled lists: {error}"),
+            );
+        }
     }
     ui::run(root, tray_start, preview);
     Ok(())

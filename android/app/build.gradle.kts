@@ -12,8 +12,8 @@ android {
         applicationId = "dev.warpunblock"
         minSdk = 24
         targetSdk = 34
-        versionCode = (System.getenv("VERSION_CODE") ?: "10100").toInt()
-        versionName = System.getenv("VERSION_NAME") ?: "0.1.0"
+        versionCode = (System.getenv("VERSION_CODE") ?: "10101").toInt()
+        versionName = System.getenv("VERSION_NAME") ?: "0.1.1"
     }
 
     val signingPath = System.getenv("ANDROID_KEYSTORE_PATH")

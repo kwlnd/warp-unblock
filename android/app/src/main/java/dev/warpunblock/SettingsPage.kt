@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,6 +22,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: (Int) -> Unit, onJournal: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { Preferences(context) }
@@ -45,9 +48,6 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
         }
     }
     val p = LocalPalette.current
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text("Настройки", Modifier.weight(1f), fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-    }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
         listOf("Общие", "Регионы", "Данные").forEachIndexed { index, label ->
             val selected = index == section
@@ -56,19 +56,19 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
                 color = if (selected) p.surfaceHover else p.surface,
                 border = androidx.compose.foundation.BorderStroke(1.dp, if (selected) p.accent else p.border)) {
                 Box(Modifier.heightIn(min = 44.dp), contentAlignment = Alignment.Center) {
-                    Text(label, fontSize = 14.sp, color = if (selected) p.text else p.muted)
+                    Text(label, fontSize = 13.sp, color = if (selected) p.text else p.muted)
                 }
             }
         }
     }
     key(section) {
         Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (section == 1) RegionalSettings()
             if (section == 0) {
                 WarpCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Оформление", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Оформление", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         val appearance = LocalAppearance.current
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Appearance.entries.forEach { option ->
@@ -82,31 +82,18 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
                                 }
                             }
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("РЕНАТ", Modifier.weight(1f))
-                            Switch(Mog.on, { Mog.on = it; prefs.renat = it })
-                        }
-
+                        SettingSwitch("РЕНАТ", Mog.on) { Mog.on = it; prefs.renat = it }
                     }
                 }
                 WarpCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Подключение", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("При открытии приложения", Modifier.weight(1f))
-                            Switch(auto, { auto = it; prefs.autoConnect = it }, enabled = !locked)
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("После загрузки телефона", Modifier.weight(1f))
-                            Switch(boot, { boot = it; prefs.boot = it }, enabled = !locked)
-                        }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Автоматически переключать профиль при сбое WARP", Modifier.weight(1f))
-                            Switch(autoSwitch, { autoSwitch = it; prefs.autoSwitch = it })
-                        }
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Подключение", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        SettingSwitch("При запуске приложения", auto, enabled = !locked) { auto = it; prefs.autoConnect = it }
+                        SettingSwitch("После загрузки телефона", boot, enabled = !locked) { boot = it; prefs.boot = it }
+                        SettingSwitch("Менять профиль при сбое WARP", autoSwitch) { autoSwitch = it; prefs.autoSwitch = it }
 
                         TextButton(onClick = { context.startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }) { Text("Системные настройки VPN") }
-                        Text("Если включить «Блокировать соединения без VPN», исключённые приложения могут потерять сеть.", fontSize = 13.sp, color = p.muted)
+                        Text("Если Android блокирует соединения без VPN, исключённые приложения могут потерять сеть.", fontSize = 13.sp, color = p.muted)
                     }
                 }
                 // Статус перечитывается при возврате из системных настроек.
@@ -120,13 +107,13 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
                     onDispose { lifecycle.lifecycle.removeObserver(observer) }
                 }
                 WarpCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Работа в фоне", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Работа в фоне", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         Text(
                             if (unrestricted) "Экономия батареи VPN не ограничивает."
                             else "Экономия батареи может закрыть VPN, когда экран погаснет.",
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (!unrestricted) {
                                 FilledTonalButton(onClick = { Background.requestUnrestricted(context) }) { Text("Снять ограничение") }
                             }
@@ -140,14 +127,21 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
                     }
                 }
                 WarpCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Приложения в VPN", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        listOf("all" to "Все приложения", "allow" to "Только выбранные", "exclude" to "Кроме выбранных").forEach { (key, label) ->
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Приложения в VPN", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        listOf("rules" to "По правилам", "all" to "Все приложения", "allow" to "Только выбранные", "exclude" to "Кроме выбранных").forEach { (key, label) ->
                             TextButton(onClick = { mode = key; prefs.appMode = key }, enabled = !locked) { Text((if (mode == key) "● " else "○ ") + label) }
                         }
-                        Text("Доменные правила действуют внутри VPN. Сам WARP Unblock всегда исключён для защиты от петли. Изменения применятся после подключения.")
-                        TextButton(onClick = { showApps = !showApps }, enabled = !locked && mode != "all") { Text("Выбрано ${selected.size} · изменить") }
-                        if (showApps && mode != "all") {
+                        val manual = mode == "allow" || mode == "exclude"
+                        Text(
+                            if (mode == "rules") "Приложения из российского списка работают напрямую. Для остальных действуют правила доменов."
+                            else "Правила доменов действуют внутри VPN. Изменения применятся при подключении.",
+                            fontSize = 12.sp, color = p.muted,
+                        )
+                        if (manual) TextButton(onClick = { showApps = !showApps }, enabled = !locked) {
+                            Text("Выбрано ${selected.size} · изменить")
+                        }
+                        if (showApps && manual) {
                             OutlinedTextField(search, { search = it }, label = { Text("Поиск приложения") }, modifier = Modifier.fillMaxWidth())
                             LazyColumn(Modifier.fillMaxWidth().heightIn(min = 80.dp, max = 320.dp)) {
                             items(apps.filter { search.isBlank() || it.first.contains(search, true) || it.second.contains(search, true) }, key = { it.first }) { (pkg, label) ->
@@ -162,16 +156,13 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
                 }
             }
             if (section == 2) {
-                    AccountCard(locked)
+                AccountCard(locked)
                 WarpCard {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Версия ${BuildConfig.VERSION_NAME}", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Проверять обновления при запуске", Modifier.weight(1f))
-                            Switch(checkUpdates, { checkUpdates = it; prefs.checkUpdates = it })
-                        }
-                        Text("Если вышла новая версия, появится окно: скачать APK, проверить SHA-256 и открыть установщик.")
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Версия ${BuildConfig.VERSION_NAME}", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        SettingSwitch("Проверять при запуске", checkUpdates) { checkUpdates = it; prefs.checkUpdates = it }
+                        Text("Перед установкой приложение проверяет SHA-256 файла APK.")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             FilledTonalButton(onClick = { UpdateState.check(context, manual = true) }, enabled = !checking) {
                                 Text(if (checking) "Проверяю…" else "Проверить обновления")
                             }
@@ -186,11 +177,23 @@ internal fun ColumnScope.SettingsPage(locked: Boolean, section: Int, onSection: 
             }
         }
     }
-    WarpCard(onClick = onJournal, padding = 15.dp) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    WarpCard(onClick = onJournal, padding = 10.dp) {
+        Row(Modifier.heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Lucide(R.drawable.ic_lucide_scroll_text, p.accent)
             Text("Журнал событий", Modifier.weight(1f), fontWeight = FontWeight.Medium)
             Lucide(R.drawable.ic_lucide_chevron_right, p.muted, 18.dp)
         }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(checked, enabled = enabled, role = Role.Switch, onValueChange = change),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(label, Modifier.weight(1f))
+        Switch(checked, onCheckedChange = null, enabled = enabled)
     }
 }

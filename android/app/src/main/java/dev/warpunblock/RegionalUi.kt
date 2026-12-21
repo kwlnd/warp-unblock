@@ -18,7 +18,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -51,9 +50,9 @@ internal fun RegionalSettings() {
     WarpCard {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
             Lucide(R.drawable.ic_lucide_globe, p.accent, 20.dp)
-            Text("Региональные ограничения", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+            Text("Региональные ограничения", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
         }
-        Text("Для DeepL и нейросетей можно добавить сервер VLESS в подходящей стране. Без него используется WARP.",
+        Text("Для списка «Регион» добавьте ключ VLESS или подписку. Без них сайты откроются через WARP.",
             color = p.muted, fontSize = 13.sp)
         warning?.let { Text(it, color = p.warn, fontSize = 13.sp) }
         if (locked) Text("Для изменения источников отключите VPN.", color = p.muted, fontSize = 13.sp)
@@ -62,11 +61,11 @@ internal fun RegionalSettings() {
             HorizontalDivider(color = p.border)
             Row(Modifier.fillMaxWidth().clickable(enabled = !locked) {
                 editing = if (expanded) null else index
-            }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            }.heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Lucide(R.drawable.ic_lucide_server, p.muted, 19.dp)
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(source.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    Text(source.name, fontWeight = FontWeight.SemiBold)
                     val kind = if (source.link.startsWith("vless://")) "VLESS" else "Подписка"
                     Text(if (index == 0) "$kind · Основной" else kind, fontSize = 12.sp, color = p.muted)
                 }
@@ -118,10 +117,10 @@ internal fun FirstConnectionDialog(onDismiss: () -> Unit, onContinue: () -> Unit
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().imePadding(), contentAlignment = Alignment.Center) {
             Spacer(Modifier.matchParentSize().pointerInput(onDismiss) { detectTapGestures { onDismiss() } })
-            WarpCard(Modifier.padding(20.dp).widthIn(max = 440.dp).verticalScroll(rememberScrollState())) {
-                Text("Перед первым подключением", fontSize = 19.sp, fontWeight = FontWeight.Bold)
-                Text("WARP помогает обходить сетевые блокировки. Если сервис ограничивает доступ по стране, добавьте ключ VLESS или подписку. Это можно сделать позже в настройках.",
-                    color = LocalPalette.current.muted, fontSize = 14.sp)
+            WarpCard(Modifier.padding(14.dp).widthIn(max = 440.dp).verticalScroll(rememberScrollState())) {
+                Text("Перед первым подключением", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                Text("Для обхода блокировок достаточно WARP. Для смены региона добавьте ключ VLESS или подписку сейчас или позже в настройках.",
+                    color = LocalPalette.current.muted, fontSize = 13.sp)
                 SourceForm(null, sources, onSave = {
                     prefs.regionalSources = sources + it
                     proceed()
