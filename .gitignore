@@ -1,0 +1,33 @@
+# Windows: local state, credentials, caches, logs
+/windows/data/
+/windows/source/target/
+/windows/tools/.cache/
+/windows/*.exe
+/data/
+/dist/
+*.log
+
+# Android
+android/.gradle/
+android/build/
+android/app/build/
+android/app/src/main/jniLibs/
+android/local.properties
+/android/.kotlin/
+
+# Android: локальные JDK, Gradle и SDK для сборки
+/android/.toolchain/
+
+# Лицензии кладёт в архив CI; локально появляются после обновления из программы.
+windows/app/licenses/
+
+# Ключ подписи обновлений (бэкап; рабочая копия — секрет UPDATE_SIGNING_KEY в GitHub). Не коммитить.
+/.signing/
+
+*.jks
+*.keystore
+*.pem
+*.p12
+.env
+/SESSION.md
+/session/

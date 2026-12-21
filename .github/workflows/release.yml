@@ -1,0 +1,126 @@
+name: Release
+
+# Один тег vX.Y.Z — один релиз: Windows ZIP, Linux (tar.gz, deb, rpm для x86_64 и aarch64), два Android APK и общий SHA256SUMS.txt.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Версия релиза, например v0.7.0"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.ver.outputs.tag }}
+    steps:
+      - id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          v="${INPUT_VERSION:-$REF_NAME}"
+          v="v${v#v}"
+          [[ "$v" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Неверная версия: $v"; exit 1; }
+          echo "tag=$v" >> "$GITHUB_OUTPUT"
+      - name: Подготовить общий черновик
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          if gh release view "$TAG" -R "$GITHUB_REPOSITORY" --json isDraft,targetCommitish > draft.json; then
+            jq -e --arg sha "$GITHUB_SHA" '.isDraft and .targetCommitish == $sha' draft.json
+          else
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "WARP Unblock $TAG" -R "$GITHUB_REPOSITORY" --notes "Сборка"
+          fi
+
+  windows:
+    needs: version
+    uses: ./.github/workflows/windows.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      release_upload: true
+
+  linux:
+    needs: version
+    uses: ./.github/workflows/linux.yml
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      release_upload: true
+
+  android:
+    needs: version
+    uses: ./.github/workflows/android.yml
+    secrets:
+      ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+    with:
+      version: ${{ needs.version.outputs.tag }}
+      release_upload: true
+
+  publish:
+    needs: [version, windows, linux, android]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Скачать и проверить комплект
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D dist -p '*.zip' -p '*.tar.gz' -p '*.deb' -p '*.rpm' -p '*.apk'
+          cd dist
+          test "$(find . -type f | wc -l)" = 9
+          test -s "WarpUnblock-$TAG-win-x64.zip"
+          for arch in x86_64 aarch64; do test -s "WarpUnblock-$TAG-linux-$arch.tar.gz"; done
+          for abi in arm64-v8a universal; do test -s "WarpUnblock-android-$TAG-$abi.apk"; done
+          test "$(ls *.deb | wc -l)" = 2
+          test "$(ls *.rpm | wc -l)" = 2
+
+      - name: Контрольные суммы
+        run: |
+          cd dist
+          sha256sum *.zip *.tar.gz *.deb *.rpm *.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      # Подпись Ed25519 списка сумм: программы ставят обновление, только если подпись сходится с
+      # вшитым публичным ключом — подменённый файл не пройдёт, откуда бы его ни скачали.
+      - name: Подписать контрольные суммы
+        env:
+          KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          set -e
+          test -n "$KEY" || { echo "Нет секрета UPDATE_SIGNING_KEY"; exit 1; }
+          cd dist
+          umask 077
+          echo "$KEY" > "$RUNNER_TEMP/key.pem"
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/key.pem" -rawin -in SHA256SUMS.txt -out sig.bin
+          rm -f "$RUNNER_TEMP/key.pem"
+          base64 -w0 sig.bin > SHA256SUMS.txt.sig
+          rm sig.bin
+          test "$(base64 -d SHA256SUMS.txt.sig | wc -c)" = 64
+
+      - name: Опубликовать релиз
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          cat > notes.md <<'EOF'
+          В этом выпуске обновили интерфейс на всех трёх платформах. Профили открываются с главного экрана, журнал находится в настройках. Для сервисов с региональными ограничениями можно добавить несколько ключей VLESS или подписок и проверить каждый сервер. Opera VPN удалён.
+
+          Если у вас версия 0.7.x, установите этот выпуск вручную. Нумерация версий началась заново.
+
+          **Windows x64:** распакуйте `WarpUnblock-*-win-x64.zip` в любую папку и запустите `WarpUnblock/WarpUnblock.exe` (нужны права администратора). Инструкция — `README.md` рядом с папкой.
+
+          **Linux x86_64 и aarch64:** `WarpUnblock-*-linux-<arch>.tar.gz` — распаковать и запустить `WarpUnblock/WarpUnblock` (для ярлыка в меню — `./install.sh`); `.deb` — Debian, Ubuntu, Mint; `.rpm` — Fedora, openSUSE. Права для TUN запрашивает polkit. Подробности — `README.md` в архиве.
+
+          **Android 7.0+:** `arm64-v8a` — почти все телефоны, `universal` — ТВ-приставки, 32-битные системы и если не знаете, что выбрать. Ставится поверх прошлой версии.
+
+          Контрольные суммы всех файлов — `SHA256SUMS.txt`, подпись — `SHA256SUMS.txt.sig` (Ed25519, программы проверяют её сами).
+          EOF
+          gh release upload "$TAG" dist/SHA256SUMS.txt dist/SHA256SUMS.txt.sig --clobber -R "$GITHUB_REPOSITORY"
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --notes-file notes.md --draft=false --latest

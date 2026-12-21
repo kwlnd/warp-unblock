@@ -1,0 +1,224 @@
+{
+  "endpoints": [
+    "188.114.97.1:4500",
+    "188.114.98.1:2408",
+    "188.114.99.1:500",
+    "188.114.96.1:1701",
+    "162.159.195.1:2408",
+    "162.159.195.10:4500",
+    "188.114.97.1:2408",
+    "188.114.99.1:8854",
+    "162.159.195.1:500",
+    "162.159.192.1:2408",
+    "162.159.192.1:500",
+    "162.159.192.1:1701",
+    "162.159.192.10:4500",
+    "162.159.193.10:854"
+  ],
+  "profiles": [
+    {
+      "name": "padding 2 · 32–64 байт",
+      "jc": 2,
+      "jmin": 32,
+      "jmax": 64
+    },
+    {
+      "name": "padding 4 · 96–160 байт",
+      "jc": 4,
+      "jmin": 96,
+      "jmax": 160
+    },
+    {
+      "name": "padding 4 · без zapret",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70
+    },
+    {
+      "name": "UDP fake ×6",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n8"
+      ]
+    },
+    {
+      "name": "фейк QUIC vk.com",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n2",
+        "--dpi-desync-fake-unknown-udp={zapret}/quic_initial_vk_com.bin"
+      ]
+    },
+    {
+      "name": "фейк рукопожатие WireGuard",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "WireGuard fake · 1 · cutoff 2",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=1",
+        "--dpi-desync-cutoff=n2",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "WireGuard fake · 1 · cutoff 4",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=1",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "WireGuard fake · 2 · cutoff 4",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=2",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "padding 8 · 64–128 байт",
+      "jc": 8,
+      "jmin": 64,
+      "jmax": 128
+    },
+    {
+      "name": "фейк QUIC google.com",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n2",
+        "--dpi-desync-fake-unknown-udp={zapret}/quic_initial_www_google_com.bin"
+      ]
+    },
+    {
+      "name": "UDP fake · TTL 6",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n8",
+        "--dpi-desync-ttl=6"
+      ]
+    },
+    {
+      "name": "UDP fake · автоподбор TTL",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n8",
+        "--dpi-desync-autottl=2"
+      ]
+    },
+    {
+      "name": "UDP fake ×12",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=12",
+        "--dpi-desync-cutoff=n4"
+      ]
+    },
+    {
+      "name": "фейк рукопожатие WireGuard · TTL 6",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-ttl=6",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "фейк рукопожатие WireGuard · повторы 3",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=3",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "фейк рукопожатие WireGuard · autottl",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=6",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-autottl=2",
+        "--dpi-desync-fake-wireguard={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "фейк неизвестного UDP · повторы 3",
+      "jc": 4,
+      "jmin": 40,
+      "jmax": 70,
+      "zapret": [
+        "--dpi-desync=fake",
+        "--dpi-desync-repeats=3",
+        "--dpi-desync-cutoff=n4",
+        "--dpi-desync-fake-unknown-udp={zapret}/wireguard_initiation.bin"
+      ]
+    },
+    {
+      "name": "padding 16 · без zapret",
+      "jc": 16,
+      "jmin": 40,
+      "jmax": 70
+    },
+    {
+      "name": "обычный WireGuard · без маскировки",
+      "jc": 0,
+      "jmin": 40,
+      "jmax": 70
+    }
+  ]
+}
