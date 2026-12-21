@@ -35,7 +35,9 @@ class SharedCatalogTest {
 
     @Test fun registrationMethodsAreSharedAndSafe() {
         val methods = Bypass.parse(shared("registration.json"))
-        assertTrue(methods.size >= 7)
+        assertTrue(methods.size >= 12)
+        assertEquals(methods.size, methods.map { it.second }.distinct().size)
+        assertTrue(methods.any { it.second == listOf("--tlsrec", "2", "--tlsrec", "2+s") })
         assertTrue(methods.any { it.second == listOf("--fake", "-1", "--ttl", "8") })
         assertThrows(IllegalArgumentException::class.java) {
             Bypass.parse("""[{"name":"x","byedpi":["--port","9999"]}]""")

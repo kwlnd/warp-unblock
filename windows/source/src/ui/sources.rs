@@ -190,6 +190,9 @@ impl Main {
     ) {
         let mut next = source_settings(&self.settings, &items);
         next.disclaimer_ack |= onboarding;
+        if onboarding {
+            next.first_pick_offset = Some(0);
+        }
         if let Err(error) = next.save(&self.root) {
             self.toast(format!("Не удалось сохранить настройки. {error}"), ERROR);
         } else {
@@ -201,6 +204,8 @@ impl Main {
             self.sources.edit(None, window, cx);
             if onboarding {
                 self.modal = None;
+                let settings = self.settings.clone();
+                self.action(Command::Start(settings), "Подбираю лучший профиль WARP…");
             }
         }
         cx.notify();

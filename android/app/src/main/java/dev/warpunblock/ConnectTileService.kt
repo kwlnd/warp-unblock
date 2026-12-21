@@ -39,7 +39,7 @@ class ConnectTileService : TileService() {
             state.phase == Phase.CONNECTED || state.phase == Phase.BUSY -> {
                 startService(Intent(this, WarpVpnService::class.java).setAction(WarpVpnService.ACTION_STOP))
             }
-            VpnService.prepare(this) != null -> openApp()
+            Preferences(this).let { !it.askedRegional && it.regionalSources.isEmpty() } || VpnService.prepare(this) != null -> openApp()
             else -> try {
                 ContextCompat.startForegroundService(
                     this,

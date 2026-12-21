@@ -381,6 +381,10 @@ pub struct Settings {
     /// First-run acknowledgement for the regional restriction warning.
     #[serde(default)]
     pub disclaimer_ack: bool,
+    /// Pending first connection and starting offset for the next endpoint sweep.
+    /// Older settings do not opt into an automatic rescan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_pick_offset: Option<usize>,
 }
 fn system_theme() -> String {
     "system".into()
@@ -405,6 +409,7 @@ impl Default for Settings {
             ai_vless: String::new(),
             ai_vless_names: String::new(),
             disclaimer_ack: false,
+            first_pick_offset: None,
         }
     }
 }
@@ -422,6 +427,13 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Search {
+    FirstWorking,
+    Best,
+    FirstConnection,
+}
+
 pub enum Command {
     Start(Settings),
     Test(Settings),
@@ -433,6 +445,7 @@ pub enum Command {
 }
 pub enum Event {
     ProfileTest(usize, Option<u64>),
+    FirstPickOffset(usize),
     Log(String),
     VlessWarning(Option<String>),
     State {
@@ -468,6 +481,7 @@ impl Worker {
                 cancel: stop,
                 job: None,
                 children: Vec::new(),
+                profile_prepared: false,
                 vless: None,
                 running: false,
             };
@@ -494,6 +508,7 @@ impl Worker {
                     }
                     Ok(command) => {
                         engine.cancel.store(false, Ordering::Relaxed);
+                        engine.profile_prepared = false;
                         engine.state(true, "Проверяю…");
                         let result = match command {
                             Command::Start(settings) => engine.start(settings, false),
@@ -597,6 +612,11 @@ pub struct Handle {
 }
 impl Handle {
     pub fn send(&self, command: Command) {
+        if matches!(&command, Command::Start(settings) if !settings.disclaimer_ack) {
+            // A tray click cannot bypass first-run consent.
+            platform::show_main_window(true);
+            return;
+        }
         if crate::features::FILES_BUSY.load(Ordering::Acquire)
             && matches!(
                 command,
@@ -634,6 +654,7 @@ struct Engine {
     cancel: Arc<AtomicBool>,
     job: Option<Job>,
     children: Vec<Process>,
+    profile_prepared: bool,
     vless: Option<VlessHealth>,
     running: bool,
 }
@@ -786,11 +807,34 @@ impl Engine {
         self.item(0, "Все компоненты на месте", true);
         Ok(())
     }
-    fn start(&mut self, settings: Settings, test: bool) -> Result<()> {
+    fn start(&mut self, mut settings: Settings, test: bool) -> Result<()> {
         if !platform::is_admin() {
             bail!("Administrator access required");
         }
+        let first = !test && !settings.custom && settings.first_pick_offset.is_some();
+        if first {
+            let result = self.search_profile(&mut settings, Search::FirstConnection);
+            let _ = self.events.send(Event::Batch(None));
+            if let Err(error) = result {
+                self.stop();
+                return Err(error);
+            }
+            self.cancelled()?;
+            settings.first_pick_offset = None;
+            self.state(true, "Подключаю лучший профиль…");
+        }
         let mut result = self.start_inner(&settings, test, STARTUP_BUDGET, true);
+        if first && result.is_ok() {
+            if let Err(error) = settings.save(&self.root) {
+                self.log(&format!(
+                    "[warp] Could not persist first profile: {error:#}"
+                ));
+            }
+            let _ = self.events.send(Event::Selected(
+                settings.strategy,
+                settings.endpoint.clone(),
+            ));
+        }
         // A stale or provider-blocked anycast endpoint should not make the first
         // connection fail when automatic switching is enabled. Reuse the same
         // bounded catalog search as the explicit auto-select action, then retry
@@ -895,12 +939,16 @@ impl Engine {
     /// Нет аккаунта или профиля WireGuard — получаем их у API Cloudflare с теми же обходами DPI,
     /// что и при регистрации: у части провайдеров API без них не отвечает (TLS-таймаут).
     fn ensure_profile(&mut self, profile: &strategies::Strategy) -> Result<()> {
-        if self.root.join("data/warp/wgcf-account.toml").is_file()
-            && write_profile(&self.root, profile)?
-        {
+        // An optional reserved lookup can fail even after wgcf has registered
+        // a usable account. Never repeat registration for every test pair.
+        if self.profile_prepared && write_profile_with(&self.root, profile, false)? {
             return Ok(());
         }
-        self.register_account(profile)
+        if !write_profile(&self.root, profile)? {
+            self.register_account(profile)?;
+        }
+        self.profile_prepared = true;
+        Ok(())
     }
 
     /// Регистрация аккаунта и получение профиля WireGuard: сначала напрямую, затем по очереди
@@ -928,11 +976,18 @@ impl Engine {
                     let args = crate::registration::winws_args(args, &self.root);
                     let process = self.launch(platform::ZAPRET, &args, "registration.log")?;
                     self.pause(Duration::from_millis(500))?;
+                    if let Some(code) = process.exit_code()? {
+                        self.log(&format!(
+                            "[registration] Method {index}/{total} exited ({code}), skipping"
+                        ));
+                        continue;
+                    }
                     Some(process)
                 }
                 None => None,
             };
-            let result = self.profile_script(profile, Duration::from_secs(30));
+            let timeout = if method.is_none() { 30 } else { 15 };
+            let result = self.profile_script(profile, Duration::from_secs(timeout));
             drop(bypass);
             if result.is_ok()
                 && self.root.join("data/warp/wgcf-account.toml").is_file()
@@ -1073,7 +1128,9 @@ impl Engine {
             let process = self.launch(platform::MIHOMO, &args, "mihomo.log")?;
             self.children.push(process);
             self.running = !test;
-            self.state(true, "Проверяю тоннель WARP…");
+            if !test {
+                self.state(true, "Проверяю тоннель WARP…");
+            }
             self.stage(4, "Проверка тоннеля WARP");
             let ready = if test {
                 READY_TIMEOUT
@@ -1277,17 +1334,56 @@ impl Engine {
     /// текущего профиля, потом остальные профили. `best` — у каждого профиля найти первый рабочий
     /// адрес и выбрать лучший по истории; иначе остановиться на первой рабочей паре.
     fn auto_select(&mut self, mut settings: Settings, best: bool) -> Result<()> {
+        self.search_profile(
+            &mut settings,
+            if best {
+                Search::Best
+            } else {
+                Search::FirstWorking
+            },
+        )?;
+        self.cancelled()?;
+        settings.first_pick_offset = None;
+        settings.save(&self.root)?;
+        let _ = self.events.send(Event::Selected(
+            settings.strategy,
+            settings.endpoint.clone(),
+        ));
+        self.state(
+            false,
+            if best {
+                "Лучший профиль сохранён"
+            } else {
+                "Профиль WARP подобран"
+            },
+        );
+        Ok(())
+    }
+
+    fn search_profile(&mut self, settings: &mut Settings, mode: Search) -> Result<()> {
         if !platform::is_admin() {
             bail!("Administrator access required for profile search");
         }
         self.prepare()?;
         let catalog = strategies::load(&self.root).context("Failed to load the WARP catalog")?;
-        let order = strategies::search_order(
-            &catalog,
-            settings.strategy,
-            catalog.endpoint_index(&settings.endpoint),
-        );
-        let total = order.len();
+        let first = mode == Search::FirstConnection;
+        let best = mode != Search::FirstWorking;
+        let rounds = catalog.endpoints.len().min(3);
+        let order = if first {
+            let offset = settings.first_pick_offset.unwrap_or(0) % catalog.endpoints.len();
+            let next = (offset + 1) % catalog.endpoints.len();
+            settings.first_pick_offset = Some(next);
+            settings.save(&self.root)?;
+            let _ = self.events.send(Event::FirstPickOffset(next));
+            strategies::first_connection_order(&catalog, offset)
+        } else {
+            strategies::search_order(
+                &catalog,
+                settings.strategy,
+                catalog.endpoint_index(&settings.endpoint),
+            )
+        };
+        let total = if best { catalog.len() } else { order.len() };
         // Аккаунт и профиль — один раз до перебора: без них не пройдёт ни одна пара, а повторять
         // регистрацию со всеми обходами на каждой паре — это часы.
         self.ensure_profile(&catalog.resolve(order[0].0, order[0].1))?;
@@ -1296,7 +1392,11 @@ impl Engine {
         let mut candidates = Vec::new();
         let mut found = std::collections::BTreeMap::new();
         settings.custom = false;
-        let budget = pick_budget(&self.root);
+        let budget = if first {
+            pick_budget(&self.root).min(Duration::from_secs(2))
+        } else {
+            pick_budget(&self.root)
+        };
         self.log(&format!(
             "[warp] Searching {} profiles, {} endpoints, {:.1} s per attempt",
             catalog.len(),
@@ -1311,15 +1411,20 @@ impl Engine {
             }
             settings.strategy = index;
             settings.endpoint = catalog.endpoints[endpoint].clone();
-            let _ = self
-                .events
-                .send(Event::Batch(Some((attempt, total, failed))));
+            let done = found.len() + failed;
+            let _ = self.events.send(Event::Batch(Some((done, total, failed))));
+            let round = attempt / catalog.len() + 1;
             let name = format!("{} · {}", catalog.profiles[index].name, settings.endpoint);
-            self.state(
-                true,
-                &format!("Подбор WARP · {}/{} · {name}", attempt + 1, total),
-            );
-            let result = self.start_inner(&settings, true, budget, attempt == 0);
+            let title = if first {
+                format!(
+                    "Подбираю профиль · {round}/{rounds} · {}",
+                    catalog.profiles[index].name
+                )
+            } else {
+                format!("Подбор WARP · {}/{} · {name}", done + 1, total)
+            };
+            self.state(true, &title);
+            let result = self.start_inner(settings, true, budget, attempt == 0);
             // A fresh WireGuard instance for each trial avoids testing an old handshake.
             self.stop();
             let (delay, error) = match &result {
@@ -1327,6 +1432,13 @@ impl Engine {
                 Err(error) => (None, Some(format!("{error:#}"))),
             };
             self.cancelled()?;
+            if first {
+                if let Err(error) = &result {
+                    if !error.is::<WarpTimeout>() {
+                        return Err(result.unwrap_err());
+                    }
+                }
+            }
             crate::features::record(&self.root, index, delay)?;
             if let Some(ms) = delay {
                 candidates.push((index, ms));
@@ -1337,23 +1449,18 @@ impl Engine {
                 self.root.join("data/strategy-results.json"),
                 serde_json::to_vec_pretty(&results)?,
             )?;
-            if result.is_err() {
+            let last_for_profile = if first {
+                round == rounds
+            } else {
+                (attempt + 1) % catalog.endpoints.len() == 0
+            };
+            if result.is_err() && (!best || last_for_profile) {
                 failed += 1;
             }
             let _ = self
                 .events
-                .send(Event::Batch(Some((attempt + 1, total, failed))));
+                .send(Event::Batch(Some((found.len() + failed, total, failed))));
             if result.is_ok() && !best {
-                settings.save(&self.root)?;
-                let _ = self
-                    .events
-                    .send(Event::Selected(index, settings.endpoint.clone()));
-                self.log(&format!(
-                    "[warp] Saved profile #{} at {}",
-                    index + 1,
-                    settings.endpoint
-                ));
-                self.state(false, "Профиль WARP подобран");
                 return Ok(());
             }
             self.log(&format!(
@@ -1371,11 +1478,11 @@ impl Engine {
             if let Some(index) = crate::features::best(&self.root, &candidates) {
                 settings.strategy = index;
                 settings.endpoint = found[&index].clone();
-                settings.save(&self.root)?;
-                let _ = self
-                    .events
-                    .send(Event::Selected(index, settings.endpoint.clone()));
-                self.state(false, "Лучший профиль сохранён");
+                self.log(&format!(
+                    "[warp] Best profile #{} at {}",
+                    index + 1,
+                    settings.endpoint
+                ));
                 return Ok(());
             }
         }
@@ -1905,6 +2012,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             job: None,
             children: Vec::new(),
+            profile_prepared: false,
             vless: Some(VlessHealth::default()),
             running: true,
         };

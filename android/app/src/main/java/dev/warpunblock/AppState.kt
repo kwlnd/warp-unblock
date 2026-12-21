@@ -17,9 +17,18 @@ data class UiState(
     val selecting: Boolean = false,
 )
 
+/** A legacy install may have used the default pair successfully without explicitly saving it. */
+internal fun initialPickPending(
+    savedChoice: Boolean,
+    pending: Boolean?,
+    history: () -> Collection<ProfileStat>,
+): Boolean = !savedChoice && (pending ?: history().none { it.successes > 0 })
+
 /** Общее состояние приложения: сервис и интерфейс живут в одном процессе. */
 object AppState {
     const val LOG_LIMIT = 200
+    private const val FIRST_PICK = "first_pick_pending"
+    private const val PICK_OFFSET = "first_pick_offset"
     val ui = MutableStateFlow(UiState())
     val logs = MutableStateFlow<List<String>>(emptyList())
     val strategyIndex = MutableStateFlow(0)
@@ -39,18 +48,24 @@ object AppState {
 
     private lateinit var prefs: android.content.SharedPreferences
 
-    fun init(context: Context) {
+    @Synchronized fun init(context: Context) {
         if (::prefs.isInitialized) return
         prefs = context.applicationContext.getSharedPreferences("warp", Context.MODE_PRIVATE)
         // Каталог профилей сменился: номера в статистике и выборе указывают не туда — сбрасываем.
         val catalog = Strategies.fingerprint(Strategies.load(context))
         if (prefs.getString("catalog", null) != catalog) {
             if (prefs.contains("strategy") || prefs.contains("results")) {
-                prefs.edit().remove("strategy").remove("endpoint").remove("results").apply()
+                prefs.edit().remove("strategy").remove("endpoint").remove("results").remove(FIRST_PICK).remove(PICK_OFFSET).apply()
                 ProfileStats.clear(context)
             }
             prefs.edit().putString("catalog", catalog).apply()
         }
+        // Migrate once, before a manual test or an interrupted first scan can write probe statistics.
+        val previous = if (prefs.contains(FIRST_PICK)) prefs.getBoolean(FIRST_PICK, true) else null
+        val pending = initialPickPending(prefs.contains("strategy") || prefs.contains("endpoint"), previous) {
+            ProfileStats.load(context).values
+        }
+        if (previous != pending) prefs.edit().putBoolean(FIRST_PICK, pending).apply()
         strategyIndex.value = prefs.getInt("strategy", 0)
         endpoint.value = prefs.getString("endpoint", "") ?: ""
         results.value = runCatching {
@@ -59,22 +74,37 @@ object AppState {
         }.getOrDefault(emptyMap())
     }
 
+    internal fun needsFirstPick(context: Context): Boolean {
+        init(context)
+        return prefs.getBoolean(FIRST_PICK, true)
+    }
+
+    /** Persist pending before probes, and rotate the endpoint spread if this attempt never connects. */
+    internal fun beginFirstPick(endpointCount: Int): Int {
+        val offset = prefs.getInt(PICK_OFFSET, 0) % endpointCount
+        check(prefs.edit().putBoolean(FIRST_PICK, true).putInt(PICK_OFFSET, (offset + 1) % endpointCount).commit()) {
+            "Не удалось сохранить состояние подбора"
+        }
+        return offset
+    }
+
     fun selectStrategy(index: Int) {
         strategyIndex.value = index
-        prefs.edit().putInt("strategy", index).apply()
+        prefs.edit().putInt("strategy", index).putBoolean(FIRST_PICK, false).remove(PICK_OFFSET).apply()
     }
 
     /** Подбор нашёл рабочую пару «профиль + адрес». */
     fun selectPair(index: Int, address: String) {
-        selectStrategy(index)
+        prefs.edit().putInt("strategy", index).putString("endpoint", address)
+            .putBoolean(FIRST_PICK, false).remove(PICK_OFFSET).apply()
+        strategyIndex.value = index
         endpoint.value = address
-        prefs.edit().putString("endpoint", address).apply()
     }
 
     /** Адрес из пула, выбранный вручную; профиль маскировки не меняется. */
     fun selectEndpoint(address: String) {
         endpoint.value = address
-        prefs.edit().putString("endpoint", address).apply()
+        prefs.edit().putString("endpoint", address).putBoolean(FIRST_PICK, false).remove(PICK_OFFSET).apply()
     }
 
     fun saveResults(map: Map<Int, Int>) {

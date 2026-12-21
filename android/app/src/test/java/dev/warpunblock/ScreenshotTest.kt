@@ -64,6 +64,13 @@ class ScreenshotTest {
     }
 
     @Test
+    fun firstPickCompact() {
+        RuntimeEnvironment.setQualifiers("+w320dp-h640dp")
+        AppState.set(UiState(Phase.BUSY, "Подбираю профиль · 2/3", "padding 4 · 96–160 байт", Triple(3, 6, 0)))
+        shot("first-pick-compact", night = true, tab = 0)
+    }
+
+    @Test
     fun profilesDark() {
         AppState.set(UiState())
         shot("profiles-dark", night = true, tab = 1)

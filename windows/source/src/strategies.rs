@@ -206,6 +206,21 @@ pub fn search_order(catalog: &Catalog, profile: usize, endpoint: usize) -> Vec<(
         .collect()
 }
 
+/// First run: give every profile a first attempt before revisiting failures.
+/// Rotate the spread on the next launch if the previous sweep was interrupted.
+pub fn first_connection_order(catalog: &Catalog, offset: usize) -> Vec<(usize, usize)> {
+    let count = catalog.endpoints.len();
+    let rounds = count.min(3);
+    (0..rounds)
+        .flat_map(|round| {
+            (0..catalog.len()).map(move |profile| {
+                let slot = (profile + round) % rounds;
+                (profile, (offset % count + slot * count / rounds) % count)
+            })
+        })
+        .collect()
+}
+
 pub fn args(profile: &Strategy, root: &Path) -> Vec<String> {
     let Some(zapret) = &profile.zapret else {
         return Vec::new();
@@ -291,6 +306,22 @@ mod tests {
         assert_eq!(order[m - 1], (2, 2));
         assert!(order[..m].iter().all(|(p, _)| *p == 2));
         assert_eq!(order[m], (0, 3));
+    }
+    #[test]
+    fn first_connection_spreads_profiles_across_three_endpoint_rounds() {
+        let catalog = load(Path::new("missing-root")).unwrap();
+        let order = first_connection_order(&catalog, 2);
+        let rounds = catalog.endpoints.len().min(3);
+        assert_eq!(order.len(), catalog.len() * rounds);
+        for round in 0..rounds {
+            let slice = &order[round * catalog.len()..(round + 1) * catalog.len()];
+            let profiles = slice
+                .iter()
+                .map(|(profile, _)| *profile)
+                .collect::<std::collections::BTreeSet<_>>();
+            assert_eq!(profiles.len(), catalog.len());
+        }
+        assert_ne!(order[0].1, order[catalog.len()].1);
     }
     #[test]
     fn rejects_bad_addresses_and_unsafe_zapret_arguments() {

@@ -60,6 +60,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -92,7 +93,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AppState.init(this)
         connectIfRequested()
-        if (Preferences(this).autoConnect && VpnService.prepare(this) == null && AppState.ui.value.phase == Phase.IDLE) toggle()
+        if (!onboarding && Preferences(this).autoConnect && VpnService.prepare(this) == null && AppState.ui.value.phase == Phase.IDLE) toggle()
         UpdateState.checkOnStart(this)
         Mog.on = Preferences(this).renat
         setContent {
@@ -333,6 +334,9 @@ private fun Home(ui: UiState, onToggle: () -> Unit, onProfiles: () -> Unit) {
                 if (batch != null) {
                     val (done, total, failed) = batch
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (!ui.selecting) {
+                            Text(ui.detail, fontSize = 12.sp, color = p.text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                         Text("Проверено $done из $total · без ответа $failed", fontSize = 13.sp, color = p.muted)
                         LinearProgressIndicator(progress = { done.toFloat() / total.coerceAtLeast(1) }, color = p.accent)
                     }

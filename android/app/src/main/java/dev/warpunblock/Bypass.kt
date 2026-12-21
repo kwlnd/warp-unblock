@@ -5,6 +5,7 @@ import org.json.JSONArray
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.concurrent.CancellationException
 
 /**
  * Обход DPI для регистрации WARP без root: локальный SOCKS-прокси ByeDPI (аналог zapret/tpws),
@@ -12,10 +13,9 @@ import java.net.Proxy
  * способы из общего с Windows registration.json (там же их варианты для winws).
  */
 object Bypass {
-    private const val PORT = 1081
 
     /** Ключи ByeDPI, которые можно задавать в общем файле: только десинхронизация. */
-    private val ALLOWED = setOf("--split", "--disorder", "--fake", "--ttl", "--tlsrec", "--oob", "--disoob", "--mod-http", "--fake-offset")
+    private val ALLOWED = setOf("--split", "--disorder", "--fake", "--ttl", "--tlsrec", "--oob", "--mod-http")
 
     /** Способы обхода из общего с Windows registration.json; у Android — вариант `byedpi`. */
     internal fun parse(json: String): List<Pair<String, List<String>>> {
@@ -32,7 +32,11 @@ object Bypass {
         }
     }
 
-    fun register(context: Context, report: (String) -> Unit): WarpAccount {
+    fun register(context: Context, alive: () -> Boolean = { true }, report: (String) -> Unit): WarpAccount {
+        fun checkActive() {
+            if (!alive()) throw CancellationException("Registration cancelled")
+        }
+        checkActive()
         val dir = context.filesDir
         report("Регистрирую аккаунт WARP")
         AppState.log("registration", "Registering directly")
@@ -43,34 +47,47 @@ object Bypass {
             last = error
             AppState.log("registration", "Direct request failed (${error.javaClass.simpleName})")
         }
+        checkActive()
         val binary = File(context.applicationInfo.nativeLibraryDir, "libbyedpi.so")
         if (!binary.isFile) throw IllegalStateException(last?.message ?: "Регистрация не удалась")
         val log = File(context.filesDir, "byedpi.log")
         val methods = parse(context.assets.open("registration.json").bufferedReader().use { it.readText() })
         for ((index, method) in methods.withIndex()) {
+            checkActive()
             val (name, args) = method
             report("Обход DPI для регистрации: ${index + 1}/${methods.size} · $name")
             AppState.log("byedpi", "Registration attempt ${index + 1}/${methods.size}")
+            val port = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1")).use { it.localPort }
             val process = ProcessBuilder(
-                listOf(binary.absolutePath, "--ip", "127.0.0.1", "--port", "$PORT") + args,
+                listOf(binary.absolutePath, "--ip", "127.0.0.1", "--port", "$port") + args,
             ).logged(log)
             try {
-                Thread.sleep(500)
-                if (!process.runningCompat()) continue
-                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", PORT))
-                val account = WarpAccount.register(dir, proxy, 10_000)
+                repeat(5) {
+                    checkActive()
+                    if (process.runningCompat()) Thread.sleep(100)
+                }
+                checkActive()
+                if (!process.runningCompat()) {
+                    AppState.log("byedpi", "Method rejected, trying next")
+                    continue
+                }
+                val proxy = Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", port))
+                val account = WarpAccount.register(dir, proxy, 6_000)
                 AppState.log("registration", "Account ready via ByeDPI")
                 return account
+            } catch (cancelled: CancellationException) {
+                throw cancelled
             } catch (error: Exception) {
                 last = error
             } finally {
                 process.stopCompat()
             }
         }
+        checkActive()
         AppState.log("registration", "All methods failed")
         throw IllegalStateException(
             "Не удалось зарегистрировать WARP даже с обходом DPI. " +
-                "Импортируйте wgcf-профиль с компьютера на вкладке «Профили».",
+                "Импортируйте профиль с компьютера в разделе «Настройки → Данные».",
             last,
         )
     }

@@ -110,6 +110,7 @@ internal fun FirstConnectionDialog(onDismiss: () -> Unit, onContinue: () -> Unit
     val context = LocalContext.current
     val prefs = remember { Preferences(context) }
     val sources = remember { prefs.regionalSources }
+    val firstPick = remember { AppState.needsFirstPick(context) }
     fun proceed() {
         prefs.askedRegional = true
         onContinue()
@@ -121,6 +122,10 @@ internal fun FirstConnectionDialog(onDismiss: () -> Unit, onContinue: () -> Unit
                 Text("Перед первым подключением", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
                 Text("Для обхода блокировок достаточно WARP. Для смены региона добавьте ключ VLESS или подписку сейчас или позже в настройках.",
                     color = LocalPalette.current.muted, fontSize = 13.sp)
+                if (firstPick) Text(
+                    "После нажатия «Продолжить» приложение сравнит профили WARP, выберет лучший и подключится. Подбор можно остановить кнопкой питания.",
+                    fontSize = 13.sp, color = LocalPalette.current.text,
+                )
                 SourceForm(null, sources, onSave = {
                     prefs.regionalSources = sources + it
                     proceed()

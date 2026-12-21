@@ -80,6 +80,59 @@
     ]
   },
   {
+    "name": "Разрез TLS у начала SNI",
+    "winws": [
+      "--dpi-desync=multisplit",
+      "--dpi-desync-split-pos=1,sniext+1,host+1"
+    ],
+    "byedpi": [
+      "--split",
+      "1",
+      "--split",
+      "1+s"
+    ]
+  },
+  {
+    "name": "Перестановка в середине домена",
+    "winws": [
+      "--dpi-desync=multidisorder",
+      "--dpi-desync-split-pos=midsld"
+    ],
+    "byedpi": [
+      "--disorder",
+      "3+s"
+    ]
+  },
+  {
+    "name": "Разрез TLS в двух местах",
+    "winws": [
+      "--dpi-desync=multisplit",
+      "--dpi-desync-split-pos=2,sld+1,endsld-1"
+    ],
+    "byedpi": [
+      "--tlsrec",
+      "2",
+      "--tlsrec",
+      "2+s"
+    ]
+  },
+  {
+    "name": "Фейк TLS и разрез SNI",
+    "winws": [
+      "--dpi-desync=fake,multisplit",
+      "--dpi-desync-split-pos=1,midsld",
+      "--dpi-desync-fooling=badseq",
+      "--dpi-desync-fake-tls-mod=rnd,dupsid",
+      "--dpi-desync-repeats=2"
+    ],
+    "byedpi": [
+      "--tlsrec",
+      "1+s",
+      "--disorder",
+      "3"
+    ]
+  },
+  {
     "name": "TLS-запись + разрез",
     "byedpi": [
       "--tlsrec",

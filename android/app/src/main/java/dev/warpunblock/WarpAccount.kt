@@ -126,7 +126,7 @@ data class WarpAccount(
             } catch (error: java.io.IOException) {
                 throw IllegalStateException(
                     "Cloudflare не отвечает (${error.message}). Скорее всего оператор блокирует регистрацию WARP — " +
-                        "импортируйте wgcf-профиль с компьютера на вкладке «Профили».",
+                        "импортируйте профиль с компьютера в разделе «Настройки → Данные».",
                     error,
                 )
             } finally {

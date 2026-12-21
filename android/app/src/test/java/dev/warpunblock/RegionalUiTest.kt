@@ -38,6 +38,23 @@ class RegionalUiTest {
         }
     }
 
+    @Test fun firstConnectionWithSubscriptionPreservesThePendingSearch() {
+        val ctx = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val prefs = Preferences(ctx)
+        prefs.askedRegional = false
+        prefs.regionalSources = emptyList()
+        var continued = 0
+        compose.setContent { WarpTheme { FirstConnectionDialog({}, { continued++ }) } }
+        compose.onNodeWithText("сравнит профили WARP", substring = true).assertExists()
+        compose.onAllNodes(hasSetTextAction())[1].performTextReplacement("https://sub.example/test#Berlin")
+        compose.onNodeWithText("Продолжить").performScrollTo().performClick()
+        compose.runOnIdle {
+            assertEquals(1, continued)
+            assertTrue(AppState.needsFirstPick(ctx))
+            assertEquals("https://sub.example/test#Berlin", prefs.regionalSources.single().link)
+        }
+    }
+
     @Test fun inlineEditingMasksKeysAndPreservesOtherSources() {
         val prefs = Preferences(ApplicationProvider.getApplicationContext())
         val first = RegionalSource("Первый", "https://first.example/test")

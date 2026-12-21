@@ -739,6 +739,10 @@ impl Main {
                 Event::ProfileTest(index, delay) => {
                     self.chooser.test_result = Some((index, delay));
                 }
+                Event::FirstPickOffset(offset) => {
+                    self.settings.first_pick_offset = Some(offset);
+                    let _ = self.settings.save(&self.root);
+                }
                 Event::Selected(index, endpoint) => {
                     self.chooser.test_result = None;
                     self.chooser.index = index;

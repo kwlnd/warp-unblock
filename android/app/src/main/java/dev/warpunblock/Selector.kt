@@ -24,6 +24,63 @@ object Selector {
         thread = Thread { run(app, best, testPair) }.also { it.start() }
     }
 
+    internal data class Candidate(val profile: Int, val endpoint: Int, val delay: Int)
+
+    /** One round per endpoint. Each unfinished profile gets a turn before any gets a second try. */
+    internal fun firstSweep(
+        catalog: Catalog,
+        offset: Int,
+        alive: () -> Boolean,
+        probe: (profile: Int, endpoint: Int, round: Int, progress: Triple<Int, Int, Int>) -> Int?,
+    ): List<Candidate>? {
+        val rounds = catalog.endpoints.size.coerceAtMost(3)
+        val found = mutableMapOf<Int, Candidate>()
+        var failed = 0
+        repeat(rounds) { round ->
+            for (index in catalog.profiles.indices) {
+                if (!alive()) return null
+                if (index in found) continue
+                val slot = (index + round) % rounds
+                val endpoint = (offset + slot * catalog.endpoints.size / rounds) % catalog.endpoints.size
+                val progress = Triple(found.size + failed, catalog.size, failed)
+                val delay = probe(index, endpoint, round, progress)
+                if (!alive()) return null
+                if (delay != null && delay > 0) found[index] = Candidate(index, endpoint, delay)
+                else if (round == rounds - 1) failed++
+            }
+        }
+        return found.values.toList()
+    }
+
+    /** Called synchronously by the foreground VPN worker, without starting a second selector. */
+    internal fun firstPick(
+        context: Context,
+        core: Core,
+        account: WarpAccount,
+        catalog: Catalog,
+        alive: () -> Boolean,
+        report: (UiState) -> Unit,
+    ): Candidate? {
+        val offset = AppState.beginFirstPick(catalog.endpoints.size)
+        val budget = WarpProbe.pickBudget(ProfileStats.load(context).values).coerceAtMost(2_000L)
+        val rounds = catalog.endpoints.size.coerceAtMost(3)
+        val candidates = firstSweep(catalog, offset, alive) { index, endpoint, round, progress ->
+            val strategy = catalog.resolve(index, endpoint)
+            report(UiState(Phase.BUSY, "Подбираю профиль · ${round + 1}/$rounds", strategy.name, progress))
+            val delay = probe(core, strategy, account, budget, alive)
+            if (alive()) {
+                ProfileStats.record(context, index, delay)
+                AppState.log("selector", "Profile ${index + 1} at ${catalog.endpoints[endpoint]}: ${delay?.let { "$it ms" } ?: "timeout"}")
+            }
+            delay
+        } ?: return null
+        if (!alive()) return null
+        val passed = candidates.associate { it.profile to it.delay }
+        AppState.saveResults(catalog.profiles.indices.associateWith { passed[it] ?: 0 })
+        val best = ProfileStats.best(context, passed)
+        return candidates.firstOrNull { it.profile == best }
+    }
+
     /**
      * Проверка одного профиля отдельным экземпляром ядра на тестовых портах, без VPN.
      * Возвращает задержку WARP в мс или null. Годится и при живом подключении: основное
@@ -54,7 +111,8 @@ object Selector {
             core.prepare()
             var account = WarpAccount.load(context.filesDir)
             if (account == null) {
-                account = Bypass.register(context) {
+                account = Bypass.register(context, alive = { !cancelled }) {
+                    if (cancelled) return@register
                     AppState.set(UiState(Phase.BUSY, "Подбор профиля", it, selecting = true))
                 }
             }

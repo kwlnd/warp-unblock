@@ -46,6 +46,7 @@ class WarpVpnService : VpnService() {
         if (worker?.isAlive != true) {
             startForegroundCompat("Подключаю…")
             stopping = false
+            AppState.set(UiState(Phase.BUSY, "Подключаю…", "Готовлю ядро"))
             worker = Thread { run() }.also { it.start() }
         }
         return if (alwaysOn() || Preferences(this).autoConnect || Preferences(this).boot) START_STICKY else START_NOT_STICKY
@@ -53,23 +54,43 @@ class WarpVpnService : VpnService() {
 
     private fun alwaysOn() = android.os.Build.VERSION.SDK_INT >= 29 && isAlwaysOn
 
+    @Synchronized private fun progress(state: UiState) {
+        if (!stopping) AppState.set(state)
+    }
+
     private fun run() {
         try {
-            AppState.set(UiState(Phase.BUSY, "Подключаю…", "Готовлю ядро"))
             val core = Core(this)
             core.prepare()
+            if (stopping) return
             var account = WarpAccount.load(filesDir)
             if (account == null) {
-                account = Bypass.register(this) {
-                    AppState.set(UiState(Phase.BUSY, "Подключаю…", it))
+                account = Bypass.register(this, alive = { !stopping }) {
+                    progress(UiState(Phase.BUSY, "Подключаю…", it))
                 }
             }
             if (stopping) return
             this.account = account
             val catalog = Strategies.load(this)
-            val strategy = catalog.resolve(AppState.strategyIndex.value, catalog.endpointIndex(AppState.endpoint.value))
-            AppState.log("warp", "Profile ${AppState.strategyIndex.value + 1} at ${strategy.endpoint}:${strategy.port}")
+            val picked = if (AppState.needsFirstPick(this)) {
+                updateNotification("Подбираю лучший профиль…")
+                val candidate = Selector.firstPick(this, core, account, catalog, { !stopping }, ::progress)
+                if (stopping) return
+                checkNotNull(candidate) {
+                    "Не удалось подобрать профиль WARP. Проверьте интернет и повторите подключение или выберите профиль вручную."
+                }
+            } else null
+            if (stopping) return
+            val index = picked?.profile ?: AppState.strategyIndex.value
+            val endpoint = picked?.endpoint ?: catalog.endpointIndex(AppState.endpoint.value)
+            val strategy = catalog.resolve(index, endpoint)
+            if (picked != null) {
+                progress(UiState(Phase.BUSY, "Подключаю…", "Выбран профиль ${strategy.name} · ${picked.delay} мс"))
+                updateNotification("Подключаю…")
+            }
+            AppState.log("warp", "Profile ${index + 1} at ${strategy.endpoint}:${strategy.port}")
             core.writeProfile(strategy, account)
+            if (stopping) return
             core.prepareRegional()
             if (stopping) return
             val result = WarpProbe.startup({ !stopping }) { budget ->
@@ -80,7 +101,7 @@ class WarpVpnService : VpnService() {
                 }
                 if (stopping) return@startup WarpProbe.Result(false)
                 val detail = if (retry) "Повторяю проверку на том же адресе" else "Проверяю тоннель WARP"
-                AppState.set(UiState(Phase.BUSY, "Подключаю…", detail))
+                progress(UiState(Phase.BUSY, "Подключаю…", detail))
                 val current = startCore(core) ?: return@startup WarpProbe.Result(false)
                 core.probe(Core.API_PORT, budget, WarpProbe.STARTUP_READY_MS) { !stopping && current.runningCompat() }
             } ?: return
@@ -89,20 +110,24 @@ class WarpVpnService : VpnService() {
             check(process.runningCompat()) { "Ядро остановилось при запуске.\n" + core.logTail(8) }
             check(result.ready) { "Ядро не загрузило профиль WARP.\n" + core.logTail(8) }
             val delay = result.delay
-            ProfileStats.record(this, AppState.strategyIndex.value, delay)
+            ProfileStats.record(this, index, delay)
             if (delay == null) {
                 AppState.log("warp", "Neither probe target responded after retrying the same pair")
                 error("Не удалось проверить WARP по двум адресам. Проверьте интернет или попробуйте автоподбор.")
             }
             if (stopping) return
             AppState.log("warp", "Latency $delay ms")
-            establishTun()
-            AppState.log("vpn", "Tunnel started")
-            AppState.delay.value = delay
-            AppState.traffic.value = 0L to 0L
-            AppState.since.value = System.currentTimeMillis()
-            AppState.set(UiState(Phase.CONNECTED, "Обход работает", "WARP отвечает · $delay мс"))
-            updateNotification("Обход работает")
+            if (!establishTun()) return
+            synchronized(this) {
+                if (stopping) return
+                if (picked != null) AppState.selectPair(index, catalog.endpoints[endpoint])
+                AppState.log("vpn", "Tunnel started")
+                AppState.delay.value = delay
+                AppState.traffic.value = 0L to 0L
+                AppState.since.value = System.currentTimeMillis()
+                AppState.set(UiState(Phase.CONNECTED, "Обход работает", "WARP отвечает · $delay мс"))
+                updateNotification("Обход работает")
+            }
             checkRegional(core, delay)
             health(core, process)
         } catch (error: Throwable) {
@@ -141,7 +166,7 @@ class WarpVpnService : VpnService() {
         AppState.set(UiState(Phase.CONNECTED, "Обход работает", detail))
     }
 
-    private fun establishTun() {
+    private fun establishTun(): Boolean {
         val builder = Builder()
             .setSession("WARP Unblock")
             .setMtu(1500)
@@ -176,8 +201,7 @@ class WarpVpnService : VpnService() {
             }
         }
         check(mode != "allow" || applied > 0) { "Выберите хотя бы одно установленное приложение для VPN" }
-        val fd = builder.establish() ?: error("Система не выдала VPN-интерфейс (разрешение отозвано?)")
-        tun = fd
+        if (stopping) return false
         val config = File(filesDir, "hev.yml")
         config.writeText(
             """
@@ -194,9 +218,19 @@ class WarpVpnService : VpnService() {
               log-level: warn
             """.trimIndent() + "\n",
         )
-        val service = TProxyService()
-        tproxy = service
-        service.TProxyStartService(config.absolutePath, fd.fd)
+        if (stopping) return false
+        val fd = builder.establish() ?: error("Система не выдала VPN-интерфейс (разрешение отозвано?)")
+        synchronized(this) {
+            if (stopping) {
+                fd.close()
+                return false
+            }
+            tun = fd
+            val service = TProxyService()
+            tproxy = service
+            service.TProxyStartService(config.absolutePath, fd.fd)
+        }
+        return true
     }
 
     /**
@@ -304,7 +338,7 @@ class WarpVpnService : VpnService() {
         return null
     }
 
-    private fun shutdown(result: UiState) {
+    @Synchronized private fun shutdown(result: UiState) {
         stopping = true
         RegionalStatus.warning.value = null
         runCatching { tproxy?.TProxyStopService() }
@@ -322,7 +356,7 @@ class WarpVpnService : VpnService() {
 
     override fun onRevoke() = shutdown(UiState())
 
-    override fun onDestroy() {
+    @Synchronized override fun onDestroy() {
         stopping = true
         RegionalStatus.warning.value = null
         runCatching { tproxy?.TProxyStopService() }
@@ -338,8 +372,12 @@ class WarpVpnService : VpnService() {
                 NotificationChannel(CHANNEL, "Подключение", NotificationManager.IMPORTANCE_LOW),
             )
         }
+        val openIntent = Intent(this, MainActivity::class.java)
+            .setAction(Intent.ACTION_MAIN)
+            .addCategory(Intent.CATEGORY_LAUNCHER)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val open = PendingIntent.getActivity(
-            this, 0, Intent(this, MainActivity::class.java),
+            this, 0, openIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         val stop = PendingIntent.getService(
@@ -353,7 +391,10 @@ class WarpVpnService : VpnService() {
             .setContentTitle("WARP Unblock")
             .setContentText(text)
             .setContentIntent(open)
+            .addAction(0, "Открыть", open)
             .addAction(0, "Отключить", stop)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setOnlyAlertOnce(true)
             .setOngoing(true)
             .build()
     }
@@ -372,7 +413,8 @@ class WarpVpnService : VpnService() {
         )
     }
 
-    private fun updateNotification(text: String) {
+    @Synchronized private fun updateNotification(text: String) {
+        if (stopping) return
         getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, notification(text))
     }
 
