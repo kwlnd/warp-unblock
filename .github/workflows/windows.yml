@@ -122,4 +122,5 @@ jobs:
           TAG: ${{ inputs.version }}
         run: |
           test "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = true
-          gh release upload "$TAG" dist/* --clobber
+          gh release upload "$TAG" dist/*.zip dist/*.zip.sha256 --clobber
+
